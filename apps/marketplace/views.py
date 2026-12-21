@@ -453,9 +453,9 @@ class MyBidOnLoadView(APIView):
         except Load.DoesNotExist:
             return CustomResponse.error('Load not found.', status_code=status.HTTP_404_NOT_FOUND)
 
-        try:
-            bid = load.bids.get(carrier=request.user)
-        except Bid.DoesNotExist:
+        # a carrier can rebid after withdrawing or being rejected, so return the latest bid
+        bid = load.bids.filter(carrier=request.user).order_by('-placed_at').first()
+        if not bid:
             return CustomResponse.error('No bid found.', status_code=status.HTTP_404_NOT_FOUND)
 
         return CustomResponse.success(

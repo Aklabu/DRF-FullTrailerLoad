@@ -2,11 +2,6 @@ from rest_framework import serializers
 from apps.notifications.models import Notification, NotificationPreferences
 
 
-class ActorSerializer(serializers.Serializer):
-    id = serializers.UUIDField()
-    name = serializers.CharField(source='get_full_name')
-
-
 class TargetSerializer(serializers.Serializer):
     kind = serializers.CharField()
     id = serializers.UUIDField()
@@ -25,12 +20,14 @@ class NotificationSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_actor(self, obj):
-        if obj.actor:
-            return {
-                'id': str(obj.actor.id),
-                'name': obj.actor.get_full_name() if hasattr(obj.actor, 'get_full_name') else obj.actor.email
-            }
-        return None
+        # company id is what profile links need — never expose the actor's email
+        company = getattr(obj.actor, 'company', None)
+        if not company:
+            return None
+        return {
+            'id': str(company.id),
+            'name': company.name
+        }
 
     def get_target(self, obj):
         return {

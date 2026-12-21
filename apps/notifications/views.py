@@ -16,7 +16,9 @@ from apps.notifications import services
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def notification_list(request):
-    queryset = Notification.objects.filter(recipient=request.user)
+    queryset = Notification.objects.filter(
+        recipient=request.user
+    ).select_related('actor__company')
     
     is_read = request.query_params.get('is_read')
     if is_read is not None:
@@ -134,26 +136,18 @@ def delete_notification(request, notification_id):
     )
 
 
-@api_view(['GET'])
+@api_view(['GET', 'PATCH'])
 @permission_classes([IsAuthenticated])
-def get_preferences(request):
+def notification_preferences(request):
     preferences, created = NotificationPreferences.objects.get_or_create(
         user=request.user
     )
     
-    serializer = NotificationPreferencesSerializer(preferences)
-    return CustomResponse.success(
-        message="Preferences retrieved successfully",
-        data=serializer.data
-    )
-
-
-@api_view(['PATCH'])
-@permission_classes([IsAuthenticated])
-def update_preferences(request):
-    preferences, created = NotificationPreferences.objects.get_or_create(
-        user=request.user
-    )
+    if request.method == 'GET':
+        return CustomResponse.success(
+            message="Preferences retrieved successfully",
+            data=NotificationPreferencesSerializer(preferences).data
+        )
     
     serializer = NotificationPreferencesSerializer(
         preferences,

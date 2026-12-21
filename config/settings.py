@@ -21,6 +21,8 @@ ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1'])
 
 
 INSTALLED_APPS = [
+    # must precede staticfiles so runserver serves WebSockets over ASGI
+    'daphne',
     'unfold',
     'django.contrib.admin',
     'django.contrib.auth',
