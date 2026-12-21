@@ -13,9 +13,16 @@ async def _get_user_from_token(token_str):
     try:
         token = AccessToken(token_str)
         user_id = token['user_id']
-        return await database_sync_to_async(User.objects.get)(id=user_id)
+        return await database_sync_to_async(User.objects.get)(id=user_id, is_active=True)
     except (TokenError, InvalidToken, User.DoesNotExist, KeyError):
         return None
+
+
+# re-read from the database because an account can be disabled while connected
+@database_sync_to_async
+def _is_active(user):
+    from django.contrib.auth import get_user_model
+    return get_user_model().objects.filter(pk=user.pk, is_active=True).exists()
 
 
 # handles real-time direct messages for a single conversation channel
@@ -49,6 +56,10 @@ class DirectMessageConsumer(AsyncWebsocketConsumer):
 
         body = data.get('body', '').strip()
         if not body:
+            return
+
+        if not await _is_active(self.user):
+            await self.close()
             return
 
         message = await self._save_message(body)
@@ -130,7 +141,7 @@ class CommunityConsumer(AsyncWebsocketConsumer):
         token_str = self.scope['query_string'].decode().replace('token=', '').split('&')[0]
         self.user = await _get_user_from_token(token_str)
 
-        if not self.user or not self.user.is_active:
+        if not self.user:
             await self.close()
             return
 
@@ -150,6 +161,10 @@ class CommunityConsumer(AsyncWebsocketConsumer):
 
         body = data.get('body', '').strip()
         if not body:
+            return
+
+        if not await _is_active(self.user):
+            await self.close()
             return
 
         message = await self._save_message(body)

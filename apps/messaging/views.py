@@ -4,11 +4,13 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from utils.response import CustomResponse
+from apps.marketplace.models import CapacityPosting, Load
 from apps.notifications import services as notification_service
 
 from .models import (
@@ -23,6 +25,7 @@ from .serializers import (
     CommunityMessageSerializer,
     ConversationDetailSerializer,
     ConversationInboxSerializer,
+    MessageAttachmentSerializer,
     MessageSerializer,
     SendCommunityMessageSerializer,
     SendMessageSerializer,
@@ -123,12 +126,6 @@ class SendMessageView(APIView):
         data = serializer.validated_data
 
         conv = self._get_or_create_conversation(request.user, data)
-        if conv is None:
-            return CustomResponse.error(
-                'Recipient not found or invalid.',
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
-
         message = Message.objects.create(
             conversation=conv,
             sender=request.user,
@@ -146,7 +143,8 @@ class SendMessageView(APIView):
         conv.last_message_at = message.sent_at
         conv.save(update_fields=['last_message_at'])
 
-        self._broadcast(conv, message, request)
+        # broadcast after commit so nobody is told about a message that was not saved
+        transaction.on_commit(lambda: self._broadcast(conv, message, request, data['client_id']))
 
         recipient = conv.other_participant(request.user)
         sender_company = getattr(request.user, 'company', None)
@@ -180,19 +178,21 @@ class SendMessageView(APIView):
         User = get_user_model()
 
         if data.get('conversation_id'):
-            try:
-                conv = Conversation.objects.get(id=data['conversation_id'])
-                if conv.participant_a != sender and conv.participant_b != sender:
-                    return None
-                return conv
-            except Conversation.DoesNotExist:
-                return None
+            conv = Conversation.objects.filter(
+                _participant_filter(sender), id=data['conversation_id']
+            ).first()
+            if not conv:
+                raise ValidationError({'detail': 'Conversation not found.'})
+            return conv
 
         # resolve recipient
         try:
             recipient = User.objects.get(company__id=data['recipient_id'])
         except User.DoesNotExist:
-            return None
+            raise ValidationError({'detail': 'Recipient not found or invalid.'})
+
+        if recipient == sender:
+            raise ValidationError({'detail': 'You cannot message your own company.'})
 
         # normalise participant order to avoid duplicate conversations from both directions
         a, b = (sender, recipient) if sender.id < recipient.id else (recipient, sender)
@@ -201,18 +201,25 @@ class SendMessageView(APIView):
         capacity_id = data.get('capacity_id')
         board_post_id = data.get('board_post_id')
 
-        lookup = {'participant_a': a, 'participant_b': b}
+        pair = {'participant_a': a, 'participant_b': b}
         if load_id:
-            lookup['load_id'] = load_id
-        elif capacity_id:
-            lookup['capacity_posting_id'] = capacity_id
-        elif board_post_id:
-            lookup['board_post_id'] = board_post_id
+            if not Load.objects.filter(id=load_id).exists():
+                raise ValidationError({'detail': 'Load not found.'})
+            return Conversation.objects.get_or_create(**pair, load_id=load_id)[0]
 
-        conv, _ = Conversation.objects.get_or_create(**lookup)
-        return conv
+        if capacity_id:
+            if not CapacityPosting.objects.filter(id=capacity_id).exists():
+                raise ValidationError({'detail': 'Capacity posting not found.'})
+            return Conversation.objects.get_or_create(**pair, capacity_posting_id=capacity_id)[0]
 
-    def _broadcast(self, conv, message, request):
+        # board and general chats have no unique constraint, so reuse the oldest match
+        # board_post_id is None for a general chat, which keeps it apart from job chats
+        conv = Conversation.objects.filter(
+            **pair, load__isnull=True, capacity_posting__isnull=True, board_post_id=board_post_id,
+        ).order_by('created_at').first()
+        return conv or Conversation.objects.create(**pair, board_post_id=board_post_id)
+
+    def _broadcast(self, conv, message, request, client_id):
         channel_layer = get_channel_layer()
         if not channel_layer:
             return
@@ -222,9 +229,12 @@ class SendMessageView(APIView):
             'sender_id': str(message.sender.id),
             'sender_name': company.name if company else message.sender.email,
             'body': message.body,
-            'attachments': [],
+            'attachments': MessageAttachmentSerializer(
+                message.attachments.all(), many=True, context={'request': request}
+            ).data,
             'sent_at': message.sent_at.isoformat(),
             'status': 'sent',
+            'client_id': client_id,
         }
         try:
             async_to_sync(channel_layer.group_send)(
@@ -352,7 +362,8 @@ class SendCommunityMessageView(APIView):
                 type=att_type,
             )
 
-        self._broadcast(message, request)
+        # broadcast after commit so nobody is told about a message that was not saved
+        transaction.on_commit(lambda: self._broadcast(message, request, data['client_id']))
 
         return CustomResponse.success(
             message='Message sent.',
@@ -360,7 +371,7 @@ class SendCommunityMessageView(APIView):
             status_code=status.HTTP_201_CREATED,
         )
 
-    def _broadcast(self, message, request):
+    def _broadcast(self, message, request, client_id):
         channel_layer = get_channel_layer()
         if not channel_layer:
             return
@@ -385,6 +396,7 @@ class SendCommunityMessageView(APIView):
             'attachments': attachments,
             'sent_at': message.sent_at.isoformat(),
             'status': 'sent',
+            'client_id': client_id,
         }
         try:
             async_to_sync(channel_layer.group_send)(

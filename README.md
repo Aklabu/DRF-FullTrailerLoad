@@ -91,7 +91,7 @@ Copy `.env.example` to `.env` and fill in the values.
 
 - `SECRET_KEY` — Django secret key
 - `DEBUG` — `True` for local development
-- `ALLOWED_HOSTS` — comma-separated hostnames e.g. `localhost,127.0.0.1`
+- `ALLOWED_HOSTS` — comma-separated hostnames e.g. `localhost,127.0.0.1`; include the frontend domain too, or live chat connections are refused
 - `DATABASE_URL` — DB connection string e.g. `postgresql://user:pass@localhost/db`
 - `REDIS_URL` — Redis for Django Channels and auth rate limits, default `redis://127.0.0.1:6379/0`
 - `NUM_PROXIES` — trusted proxies in front of Django, used to find the client IP for rate limits, default `1`

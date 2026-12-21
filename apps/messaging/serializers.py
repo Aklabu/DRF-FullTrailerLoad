@@ -122,6 +122,8 @@ class SendMessageSerializer(serializers.Serializer):
     capacity_id = serializers.UUIDField(required=False)
     board_post_id = serializers.UUIDField(required=False)
     recipient_id = serializers.UUIDField(required=False)
+    # echoed in the live broadcast so the sender's screen can match its pending copy
+    client_id = serializers.CharField(required=False, allow_blank=True, default='', max_length=64)
     body = serializers.CharField(required=False, allow_blank=True, default='')
     attachments = serializers.ListField(
         child=serializers.FileField(),
@@ -174,6 +176,8 @@ class CommunityMessageSerializer(serializers.ModelSerializer):
 
 # validates a new community message submission
 class SendCommunityMessageSerializer(serializers.Serializer):
+    # echoed in the live broadcast so the sender's screen can match its pending copy
+    client_id = serializers.CharField(required=False, allow_blank=True, default='', max_length=64)
     body = serializers.CharField(required=False, allow_blank=True, default='')
     attachments = serializers.ListField(
         child=serializers.FileField(),

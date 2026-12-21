@@ -1,0 +1,165 @@
+import json
+import shutil
+import tempfile
+from unittest.mock import patch
+
+from asgiref.sync import sync_to_async
+from channels.testing import WebsocketCommunicator
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import AccessToken
+
+from apps.accounts.models import Company, User
+from apps.marketplace.models import Load
+from config.asgi import application
+
+from .models import CommunityMessage, Conversation, Message
+
+MISSING_ID = '00000000-0000-0000-0000-000000000001'
+
+
+class MessagingTestCase(TestCase):
+    def make_user(self, name, role):
+        company = Company.objects.create(
+            name=name, email=f'{name}@example.com', phone='1', address_line1='x', city='c',
+            state='s', zip_code='1', role=role, tier='full_marketplace', verification_status='verified',
+        )
+        # unusable password keeps user creation fast
+        user = User.objects.create_user(email=company.email, company=company, is_active=True)
+        client = APIClient()
+        client.force_authenticate(user)
+        return user, client
+
+    def make_load(self):
+        return Load.objects.create(
+            poster=self.shipper, origin='A', destination='B', pickup_date='2027-01-01',
+            delivery_date='2027-01-03', cubic_feet=5, equipment_type='Box Truck', pricing_mode='open_bidding',
+        )
+
+    def setUp(self):
+        self.shipper, self.shipper_api = self.make_user('shipper', 'shipper')
+        self.carrier, self.carrier_api = self.make_user('carrier', 'carrier')
+
+    def send(self, api=None, **data):
+        return (api or self.shipper_api).post('/api/messages/send/', data, format='multipart')
+
+    def make_conversation(self):
+        first, second = sorted([self.shipper, self.carrier], key=lambda u: u.id)
+        return Conversation.objects.create(participant_a=first, participant_b=second)
+
+
+class SendMessageTests(MessagingTestCase):
+    def test_general_chat_is_separate_from_load_chats(self):
+        to = self.carrier.company_id
+        job_chats = {
+            self.send(recipient_id=to, load_id=self.make_load().id, body='x').data['data']['conversation_id']
+            for _ in range(2)
+        }
+        first = self.send(recipient_id=to, body='general')
+        again = self.send(self.carrier_api, recipient_id=self.shipper.company_id, body='general reply')
+        self.assertEqual((first.status_code, again.status_code), (201, 201))
+        self.assertEqual(first.data['data']['conversation_id'], again.data['data']['conversation_id'])
+        self.assertNotIn(first.data['data']['conversation_id'], job_chats)
+        self.assertEqual(Conversation.objects.count(), 3)
+
+    def test_duplicate_general_chats_do_not_break_sending(self):
+        self.make_conversation()
+        self.make_conversation()
+        self.assertEqual(self.send(recipient_id=self.carrier.company_id, body='x').status_code, 201)
+
+    def test_invalid_targets_get_a_clear_error(self):
+        to = self.carrier.company_id
+        cases = {
+            'You cannot message your own company.': {'recipient_id': self.shipper.company_id},
+            'Load not found.': {'recipient_id': to, 'load_id': MISSING_ID},
+            'Capacity posting not found.': {'recipient_id': to, 'capacity_id': MISSING_ID},
+            'Recipient not found or invalid.': {'recipient_id': MISSING_ID},
+            'Conversation not found.': {'conversation_id': MISSING_ID},
+        }
+        for message, data in cases.items():
+            with self.subTest(message):
+                response = self.send(body='x', **data)
+                self.assertEqual((response.status_code, response.data['message']), (400, message))
+        self.assertFalse(Message.objects.exists())
+
+    def test_outsider_cannot_send(self):
+        _, outsider_api = self.make_user('outsider', 'carrier')
+        response = self.send(outsider_api, conversation_id=self.make_conversation().id, body='x')
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Message.objects.exists())
+
+
+class BroadcastTests(MessagingTestCase):
+    def setUp(self):
+        super().setUp()
+        media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        self.enterContext(override_settings(MEDIA_ROOT=media))
+
+    def broadcast_payload(self, url, **data):
+        async def group_send(group, event):
+            sent.append(event['payload'])
+
+        sent = []
+        with patch('apps.messaging.views.get_channel_layer') as layer:
+            layer.return_value.group_send = group_send
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.shipper_api.post(url, data, format='multipart')
+                self.assertEqual(sent, [])
+        self.assertEqual((response.status_code, len(sent)), (201, 1))
+        json.dumps(sent[0])
+        return sent[0]
+
+    def test_payload_has_attachment_and_client_id(self):
+        targets = {
+            '/api/messages/send/': {'recipient_id': self.carrier.company_id},
+            '/api/community/messages/send/': {},
+        }
+        for url, extra in targets.items():
+            with self.subTest(url):
+                payload = self.broadcast_payload(
+                    url, client_id='temp-1', attachments=SimpleUploadedFile('rate.txt', b'abc'), **extra,
+                )
+                self.assertEqual(payload['client_id'], 'temp-1')
+                self.assertEqual([a['name'] for a in payload['attachments']], ['rate.txt'])
+                self.assertTrue(payload['attachments'][0]['url'].startswith('http'))
+
+
+@override_settings(CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}})
+class SocketAccessTests(MessagingTestCase):
+    def setUp(self):
+        super().setUp()
+        self.paths = [f'/ws/messages/{self.make_conversation().id}/', '/ws/community/']
+
+    async def open(self, path):
+        socket = WebsocketCommunicator(
+            application, f'{path}?token={AccessToken.for_user(self.shipper)}',
+            headers=[(b'origin', b'http://localhost')],
+        )
+        connected, _ = await socket.connect()
+        return socket, connected
+
+    async def set_active(self, value):
+        self.shipper.is_active = value
+        await sync_to_async(self.shipper.save)()
+
+    async def test_disabled_account_cannot_connect(self):
+        for path in self.paths:
+            await self.set_active(True)
+            socket, connected = await self.open(path)
+            self.assertTrue(connected)
+            await socket.disconnect()
+            await self.set_active(False)
+            _, connected = await self.open(path)
+            self.assertFalse(connected)
+
+    async def test_account_disabled_while_connected_cannot_send(self):
+        for path in self.paths:
+            await self.set_active(True)
+            socket, _ = await self.open(path)
+            await self.set_active(False)
+            await socket.send_to(text_data='{"body": "x"}')
+            self.assertEqual((await socket.receive_output())['type'], 'websocket.close')
+        self.assertFalse(await sync_to_async(Message.objects.exists)())
+        self.assertFalse(await sync_to_async(CommunityMessage.objects.exists)())
