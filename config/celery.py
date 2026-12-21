@@ -8,6 +8,10 @@ app = Celery('config')
 
 app.config_from_object('django.conf:settings', namespace='CELERY')
 
+# prefork workers crash with PermissionError on Windows, so run tasks in one process there
+if os.name == 'nt':
+    app.conf.worker_pool = 'solo'
+
 app.autodiscover_tasks()
 
 # scheduled tasks
