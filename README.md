@@ -93,7 +93,8 @@ Copy `.env.example` to `.env` and fill in the values.
 - `DEBUG` — `True` for local development
 - `ALLOWED_HOSTS` — comma-separated hostnames e.g. `localhost,127.0.0.1`
 - `DATABASE_URL` — DB connection string e.g. `postgresql://user:pass@localhost/db`
-- `REDIS_URL` — Redis for Django Channels, default `redis://127.0.0.1:6379/0`
+- `REDIS_URL` — Redis for Django Channels and auth rate limits, default `redis://127.0.0.1:6379/0`
+- `NUM_PROXIES` — trusted proxies in front of Django, used to find the client IP for rate limits, default `1`
 - `CELERY_BROKER_URL` — Redis for Celery broker, default `redis://127.0.0.1:6379/1`
 - `CELERY_RESULT_BACKEND` — Redis for Celery results, default `redis://127.0.0.1:6379/1`
 - `CORS_ALLOWED_ORIGINS` — frontend origins e.g. `http://localhost:3000`
@@ -110,7 +111,7 @@ All endpoints are prefixed with `/api/`. JWT Bearer token required unless marked
 
 **Accounts** — `/api/accounts/`
 - `register/`, `login/`, `logout/`, `token/refresh/`
-- `otp/verify/`
+- `otp/verify/`, `otp/resend/`
 - `me/`, `me/documents/`, `me/verification-status/`
 - `password/forgot/`, `password/reset/`, `password/change/`
 

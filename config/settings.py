@@ -119,6 +119,8 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 6,
+    # trusted proxies in front of Django — throttling reads the client IP from X-Forwarded-For
+    'NUM_PROXIES': env.int('NUM_PROXIES', default=1),
     'EXCEPTION_HANDLER': 'utils.exceptions.custom_exception_handler',
 }
 
@@ -164,6 +166,15 @@ CHANNEL_LAYERS = {
         'CONFIG': {
             'hosts': [env('REDIS_URL', default='redis://127.0.0.1:6379/0')],
         },
+    },
+}
+
+# Cache — shared across workers so auth rate limits apply globally
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+        'LOCATION': env('REDIS_URL', default='redis://127.0.0.1:6379/0'),
+        'KEY_PREFIX': 'ftl',
     },
 }
 

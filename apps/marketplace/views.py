@@ -33,8 +33,37 @@ from .serializers import (
 )
 
 
+OPEN_LOAD_STATUSES = (Load.Status.OPEN, Load.Status.BIDDING)
+ACTIVE_BID_STATUSES = (Bid.Status.PENDING, Bid.Status.COUNTERED)
+
+
 def _log(load, actor, action):
     AuditLog.objects.create(load=load, actor=actor, action=action)
+
+
+def _notify_bid_rejected(bid, load):
+    notification_service.notify(
+        recipient=bid.carrier,
+        notification_type='bid_rejected',
+        actor=load.poster,
+        target_kind='load',
+        target_id=str(load.id),
+        meta={
+            'bid_id': str(bid.id),
+            'job_id': load.job_id,
+            'load_id': str(load.id)
+        }
+    )
+
+
+# closes the remaining live bids once a load is booked — withdrawn bids keep their status
+def _reject_other_bids(load, accepted_bid):
+    losing = list(
+        load.bids.filter(status__in=ACTIVE_BID_STATUSES).exclude(id=accepted_bid.id).select_related('carrier')
+    )
+    load.bids.filter(id__in=[b.id for b in losing]).update(status=Bid.Status.REJECTED)
+    for bid in losing:
+        _notify_bid_rejected(bid, load)
 
 
 # shipper or broker posts a new load to the marketplace
@@ -181,16 +210,19 @@ class BidAcceptView(APIView):
         if load.status == Load.Status.BOOKED:
             return CustomResponse.error('Load is already booked.', status_code=status.HTTP_400_BAD_REQUEST)
 
+        if load.status not in OPEN_LOAD_STATUSES:
+            return CustomResponse.error('This load is no longer open for bids.', status_code=status.HTTP_400_BAD_REQUEST)
+
         try:
             bid = load.bids.get(id=bid_id)
         except Bid.DoesNotExist:
             return CustomResponse.error('Bid not found.', status_code=status.HTTP_404_NOT_FOUND)
 
-        if bid.status not in (Bid.Status.PENDING, Bid.Status.COUNTERED):
+        if bid.status not in ACTIVE_BID_STATUSES:
             return CustomResponse.error('This bid cannot be accepted.', status_code=status.HTTP_400_BAD_REQUEST)
 
         # accept this bid, reject all others atomically
-        load.bids.exclude(id=bid_id).update(status=Bid.Status.REJECTED)
+        _reject_other_bids(load, bid)
         bid.status = Bid.Status.ACCEPTED
         bid.save(update_fields=['status'])
 
@@ -210,6 +242,21 @@ class BidAcceptView(APIView):
         carrier_name = carrier_name.name if carrier_name else bid.carrier.email
         _log(load, request.user, f'Bid of ${bid.amount} by {carrier_name} accepted. Load booked.')
 
+        notification_service.notify(
+            recipient=bid.carrier,
+            notification_type='bid_accepted',
+            actor=request.user,
+            target_kind='booking',
+            target_id=str(booking.id),
+            priority='high',
+            meta={
+                'bid_id': str(bid.id),
+                'agreed_price': str(agreed_price),
+                'job_id': load.job_id,
+                'booking_id': str(booking.id)
+            }
+        )
+
         return CustomResponse.success(
             message='Bid accepted. Load is now booked.',
             data={'booking_id': str(booking.id)},
@@ -221,9 +268,10 @@ class BidAcceptView(APIView):
 class BidCounterView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, load_id, bid_id):
         try:
-            load = Load.objects.get(id=load_id)
+            load = Load.objects.select_for_update().get(id=load_id)
         except Load.DoesNotExist:
             return CustomResponse.error('Load not found.', status_code=status.HTTP_404_NOT_FOUND)
 
@@ -233,10 +281,16 @@ class BidCounterView(APIView):
         if load.status == Load.Status.BOOKED:
             return CustomResponse.error('Load is already booked.', status_code=status.HTTP_400_BAD_REQUEST)
 
+        if load.status not in OPEN_LOAD_STATUSES:
+            return CustomResponse.error('This load is no longer open for bids.', status_code=status.HTTP_400_BAD_REQUEST)
+
         try:
             bid = load.bids.get(id=bid_id)
         except Bid.DoesNotExist:
             return CustomResponse.error('Bid not found.', status_code=status.HTTP_404_NOT_FOUND)
+
+        if bid.status not in ACTIVE_BID_STATUSES:
+            return CustomResponse.error('This bid cannot be countered.', status_code=status.HTTP_400_BAD_REQUEST)
 
         serializer = CounterBidSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -279,9 +333,10 @@ class BidCounterView(APIView):
 class BidRejectView(APIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def post(self, request, load_id, bid_id):
         try:
-            load = Load.objects.get(id=load_id)
+            load = Load.objects.select_for_update().get(id=load_id)
         except Load.DoesNotExist:
             return CustomResponse.error('Load not found.', status_code=status.HTTP_404_NOT_FOUND)
 
@@ -293,12 +348,16 @@ class BidRejectView(APIView):
         except Bid.DoesNotExist:
             return CustomResponse.error('Bid not found.', status_code=status.HTTP_404_NOT_FOUND)
 
+        if bid.status not in ACTIVE_BID_STATUSES:
+            return CustomResponse.error('This bid cannot be rejected.', status_code=status.HTTP_400_BAD_REQUEST)
+
         bid.status = Bid.Status.REJECTED
         bid.save(update_fields=['status'])
 
         carrier_name = getattr(bid.carrier, 'company', None)
         carrier_name = carrier_name.name if carrier_name else bid.carrier.email
         _log(load, request.user, f'Bid by {carrier_name} rejected.')
+        _notify_bid_rejected(bid, load)
 
         return CustomResponse.success(
             message='Bid rejected.',
@@ -582,6 +641,9 @@ class AcceptCounterView(APIView):
         except Load.DoesNotExist:
             return CustomResponse.error('Load not found.', status_code=status.HTTP_404_NOT_FOUND)
 
+        if load.status not in OPEN_LOAD_STATUSES:
+            return CustomResponse.error('This load is no longer open for bids.', status_code=status.HTTP_400_BAD_REQUEST)
+
         try:
             bid = load.bids.get(carrier=request.user, status=Bid.Status.COUNTERED)
         except Bid.DoesNotExist:
@@ -591,7 +653,7 @@ class AcceptCounterView(APIView):
         bid.status = Bid.Status.ACCEPTED
         bid.save(update_fields=['amount', 'status'])
 
-        load.bids.exclude(id=bid.id).update(status=Bid.Status.REJECTED)
+        _reject_other_bids(load, bid)
         load.status = Load.Status.BOOKED
         load.save(update_fields=['status'])
 

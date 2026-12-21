@@ -11,6 +11,7 @@ from .views import (
     MeView,
     OnboardingSeenView,
     RegisterView,
+    ResendVerificationView,
     ResetPasswordView,
     VerificationStatusView,
     VerifyOtpView,
@@ -24,6 +25,7 @@ urlpatterns = [
     path('token/refresh/', TokenRefreshView.as_view(), name='accounts-token-refresh'),
     # Universal OTP verification
     path('otp/verify/', VerifyOtpView.as_view(), name='accounts-otp-verify'),
+    path('otp/resend/', ResendVerificationView.as_view(), name='accounts-otp-resend'),
     # Profile
     path('me/', MeView.as_view(), name='accounts-me'),
     path('me/documents/', DocumentListView.as_view(), name='accounts-me-documents'),

@@ -1,16 +1,18 @@
-import random
-import string
+import secrets
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from rest_framework import serializers
+from rest_framework.exceptions import Throttled
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import Company, ComplianceDocument, DotMcInfo, OtpCode
 from .notifications import send_welcome_email, send_otp_email, send_email_verification_otp, send_login_2fa_otp
+from .otp import issue_otp
 
 User = get_user_model()
 
@@ -166,17 +168,26 @@ class RegisterSerializer(serializers.Serializer):
                 file_size=doc_file.size,
             )
 
-        self._send_verification_otp(user)
+        send_email_verification_otp(user, issue_otp(user, OtpCode.Purpose.EMAIL_VERIFICATION))
         return company, user
 
-    def _send_verification_otp(self, user):
-        # Invalidate any prior unused codes
-        OtpCode.objects.filter(
-            user=user, purpose=OtpCode.Purpose.EMAIL_VERIFICATION, used=False
-        ).update(used=True)
-        code = ''.join(random.choices(string.digits, k=6))
-        OtpCode.objects.create(user=user, code=code, purpose=OtpCode.Purpose.EMAIL_VERIFICATION)
-        send_email_verification_otp(user, code)
+
+# Re-sends the registration code — silent for unknown or already active accounts
+class ResendVerificationSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+    def send_otp(self):
+        user = User.objects.filter(email__iexact=self.validated_data['email']).first()
+        if not user:
+            return
+        if user.is_active:
+            return
+        # anyone who has logged in was verified before, so staff must have deactivated them
+        if user.otp_codes.filter(purpose=OtpCode.Purpose.LOGIN_2FA).exists():
+            return
+        code = issue_otp(user, OtpCode.Purpose.EMAIL_VERIFICATION)
+        if code:
+            send_email_verification_otp(user, code)
 
 
 # Validates file type and size before saving compliance docs
@@ -251,13 +262,10 @@ class ForgotPasswordSerializer(serializers.Serializer):
         except User.DoesNotExist:
             return  # silently do nothing to avoid email enumeration
 
-        # Invalidate any existing unused codes before issuing a new one
-        OtpCode.objects.filter(user=user, purpose=OtpCode.Purpose.PASSWORD_RESET, used=False).update(used=True)
-
-        code = ''.join(random.choices(string.digits, k=6))
-        OtpCode.objects.create(user=user, code=code, purpose=OtpCode.Purpose.PASSWORD_RESET)
-
-        send_otp_email(user, code)
+        code = issue_otp(user, OtpCode.Purpose.PASSWORD_RESET)
+        # stay silent at the limit too — an error would reveal the account exists
+        if code:
+            send_otp_email(user, code)
 
 
 class ResetPasswordSerializer(serializers.Serializer):
@@ -283,7 +291,7 @@ class ResetPasswordSerializer(serializers.Serializer):
 
         # Reuse expires_at — reset token inherits the same 15-min window
         # Don't check otp.used here — the OTP was already marked used during /otp/verify/
-        # The reset_token is the second-stage credential, expiry is the only guard
+        # The reset_token is the second-stage credential — save() clears it so it works once
         if timezone.now() > otp.expires_at:
             raise serializers.ValidationError({'reset_token': 'Invalid or expired reset token.'})
 
@@ -291,13 +299,18 @@ class ResetPasswordSerializer(serializers.Serializer):
         attrs['_otp'] = otp
         return attrs
 
+    @transaction.atomic
     def save(self):
         user = self.validated_data['_user']
         otp = self.validated_data['_otp']
+        # conditional update so two parallel requests cannot both use the token
+        claimed = OtpCode.objects.filter(pk=otp.pk, reset_token=otp.reset_token).update(reset_token=None)
+        if not claimed:
+            raise serializers.ValidationError({'reset_token': 'Invalid or expired reset token.'})
         user.set_password(self.validated_data['new_password'])
         user.save(update_fields=['password'])
-        otp.used = True
-        otp.save(update_fields=['used'])
+        # any other outstanding reset token is void once the password changes
+        OtpCode.objects.filter(user=user, reset_token__isnull=False).update(reset_token=None)
 
 
 # Sends a login 2FA OTP after credentials are verified — used by LoginView
@@ -334,9 +347,9 @@ class LoginOtpSerializer(serializers.Serializer):
                     'code': 'account_not_verified',
                 })
 
-        OtpCode.objects.filter(user=user, purpose=OtpCode.Purpose.LOGIN_2FA, used=False).update(used=True)
-        code = ''.join(random.choices(string.digits, k=6))
-        OtpCode.objects.create(user=user, code=code, purpose=OtpCode.Purpose.LOGIN_2FA)
+        code = issue_otp(user, OtpCode.Purpose.LOGIN_2FA)
+        if not code:
+            raise Throttled(detail='Too many login codes requested. Please try again later.')
         send_login_2fa_otp(user, code)
 
 
@@ -361,13 +374,21 @@ class VerifyOtpSerializer(serializers.Serializer):
                 'code': 'email_not_verified',
             })
 
-        try:
-            otp = OtpCode.objects.get(user=user, code=attrs['otp_code'], purpose=purpose)
-        except OtpCode.DoesNotExist:
-            raise serializers.ValidationError({'otp_code': 'Invalid code.'})
-
-        if not otp.is_valid():
+        # issuing a code marks older ones used, so at most one is live
+        otp = OtpCode.objects.filter(user=user, purpose=purpose, used=False).order_by('-created_at').first()
+        if not otp or not otp.is_valid():
             raise serializers.ValidationError({'otp_code': 'Code has expired or already been used.'})
+
+        # count the attempt before comparing so parallel guesses cannot exceed the limit
+        counted = OtpCode.objects.filter(
+            pk=otp.pk, attempts__lt=OtpCode.MAX_ATTEMPTS
+        ).update(attempts=F('attempts') + 1)
+        if not counted:
+            raise serializers.ValidationError({
+                'otp_code': 'Too many incorrect attempts. Please request a new code.',
+            })
+        if not secrets.compare_digest(otp.code.encode(), attrs['otp_code'].encode()):
+            raise serializers.ValidationError({'otp_code': 'Invalid code.'})
 
         attrs['_user'] = user
         attrs['_otp'] = otp
@@ -378,17 +399,17 @@ class VerifyOtpSerializer(serializers.Serializer):
         otp = self.validated_data['_otp']
         purpose = self.validated_data['purpose']
 
+        # conditional update so a code can only be redeemed once
+        if not OtpCode.objects.filter(pk=otp.pk, used=False).update(used=True):
+            raise serializers.ValidationError({'otp_code': 'Code has expired or already been used.'})
+
         if purpose == OtpCode.Purpose.EMAIL_VERIFICATION:
             user.is_active = True
             user.save(update_fields=['is_active'])
-            otp.used = True
-            otp.save(update_fields=['used'])
             send_welcome_email(user, user.company)
             return {'verified': True, 'company_id': str(user.company.id)}
 
         if purpose == OtpCode.Purpose.LOGIN_2FA:
-            otp.used = True
-            otp.save(update_fields=['used'])
             from rest_framework_simplejwt.tokens import RefreshToken
             refresh = RefreshToken.for_user(user)
             company = getattr(user, 'company', None)
@@ -419,9 +440,8 @@ class VerifyOtpSerializer(serializers.Serializer):
         if purpose == OtpCode.Purpose.PASSWORD_RESET:
             import uuid as _uuid
             reset_token = _uuid.uuid4()
-            otp.used = True
             otp.reset_token = reset_token
-            otp.save(update_fields=['used', 'reset_token'])
+            otp.save(update_fields=['reset_token'])
             return {'reset_token': str(reset_token)}
 
 

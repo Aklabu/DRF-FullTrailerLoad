@@ -1,7 +1,25 @@
+import secrets
 import uuid
 from django.conf import settings
-from django.db import models
+from django.db import IntegrityError, models, transaction
+from django.db.models.functions import Length
 from django.utils import timezone
+
+
+# saves with a generated reference, retrying when another row already took it
+def _save_with_unique_ref(instance, field, generate, save):
+    for _ in range(10):
+        ref = generate()
+        setattr(instance, field, ref)
+        try:
+            # savepoint keeps an outer transaction usable after a collision
+            with transaction.atomic():
+                return save()
+        except IntegrityError:
+            setattr(instance, field, '')
+            if not type(instance).objects.filter(**{field: ref}).exists():
+                raise
+    raise IntegrityError(f'Could not generate a unique {field}.')
 
 
 # represents a freight load posted by a shipper or broker
@@ -53,10 +71,14 @@ class Load(models.Model):
         ordering = ['-posted_at']
 
     def save(self, *args, **kwargs):
-        if not self.job_id:
-            # UUID-derived suffix keeps job_id unique without a DB round-trip
-            self.job_id = f'FTL-{timezone.now().year}-{str(uuid.uuid4().int)[:4].zfill(4)}'
-        super().save(*args, **kwargs)
+        if self.job_id:
+            return super().save(*args, **kwargs)
+        _save_with_unique_ref(self, 'job_id', self._generate_job_id, lambda: super(Load, self).save(*args, **kwargs))
+
+    @staticmethod
+    def _generate_job_id():
+        # six digits is the most that fits the 15-character limit on tracking searches
+        return f'FTL-{timezone.now().year}-{secrets.randbelow(10 ** 6):06d}'
 
     def __str__(self):
         return f'{self.job_id} — {self.origin} → {self.destination}'
@@ -132,11 +154,21 @@ class Booking(models.Model):
         ordering = ['-confirmed_at']
 
     def save(self, *args, **kwargs):
-        if not self.booking_ref:
-            year = timezone.now().year
-            count = Booking.objects.filter(confirmed_at__year=year).count() + 1
-            self.booking_ref = f'BK-{year}-{count:05d}'
-        super().save(*args, **kwargs)
+        if self.booking_ref:
+            return super().save(*args, **kwargs)
+        _save_with_unique_ref(
+            self, 'booking_ref', self._generate_booking_ref, lambda: super(Booking, self).save(*args, **kwargs)
+        )
+
+    @staticmethod
+    def _generate_booking_ref():
+        prefix = f'BK-{timezone.now().year}-'
+        # continue from the highest ref — a row count would reuse numbers after a deletion
+        last = Booking.objects.filter(booking_ref__startswith=prefix).order_by(
+            Length('booking_ref').desc(), '-booking_ref'
+        ).values_list('booking_ref', flat=True).first()
+        number = int(last.removeprefix(prefix)) + 1 if last else 1
+        return f'{prefix}{number:05d}'
 
     def __str__(self):
         return f'{self.booking_ref} — {self.load.job_id}'

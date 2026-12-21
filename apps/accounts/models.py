@@ -171,6 +171,9 @@ class OtpCode(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(default=_otp_expiry)
     used = models.BooleanField(default=False)
+    attempts = models.PositiveSmallIntegerField(default=0)
+
+    MAX_ATTEMPTS = 5
 
     class Meta:
         ordering = ['-created_at']

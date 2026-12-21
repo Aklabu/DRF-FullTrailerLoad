@@ -14,14 +14,17 @@ from .serializers import (
     ForgotPasswordSerializer,
     LoginOtpSerializer,
     RegisterSerializer,
+    ResendVerificationSerializer,
     ResetPasswordSerializer,
     VerificationStatusSerializer,
     VerifyOtpSerializer,
 )
+from .throttles import AuthIPThrottle, LoginEmailThrottle
 
 
 class RegisterView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [AuthIPThrottle]
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request):
@@ -38,6 +41,7 @@ class RegisterView(APIView):
 # Step 1 of login — verify credentials, send 2FA OTP
 class LoginView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [AuthIPThrottle, LoginEmailThrottle]
 
     def post(self, request):
         serializer = LoginOtpSerializer(data=request.data)
@@ -53,6 +57,7 @@ class LoginView(APIView):
 # Universal OTP verification — handles email_verification, login_2fa, password_reset
 class VerifyOtpView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [AuthIPThrottle]
 
     def post(self, request):
         serializer = VerifyOtpSerializer(data=request.data)
@@ -76,6 +81,20 @@ class VerifyOtpView(APIView):
                 message='OTP verified. Use the reset_token to set your new password.',
                 data=result,
             )
+
+
+# Always returns 200 to avoid leaking whether an email is registered
+class ResendVerificationView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [AuthIPThrottle]
+
+    def post(self, request):
+        serializer = ResendVerificationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.send_otp()
+        return CustomResponse.success(
+            message='If your account is awaiting verification, a new code has been sent.',
+        )
 
 
 # Returns and updates the authenticated user's company profile
@@ -210,6 +229,7 @@ class OnboardingSeenView(APIView):
 # Always returns 200 to avoid leaking whether an email is registered
 class ForgotPasswordView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [AuthIPThrottle]
 
     def post(self, request):
         serializer = ForgotPasswordSerializer(data=request.data)
@@ -223,6 +243,7 @@ class ForgotPasswordView(APIView):
 # Accepts reset_token (from otp/verify/) + new_password + confirm_password
 class ResetPasswordView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [AuthIPThrottle]
 
     def post(self, request):
         serializer = ResetPasswordSerializer(data=request.data)

@@ -1,0 +1,149 @@
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.db import IntegrityError, transaction
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.accounts.models import Company, User
+from apps.notifications.models import Notification, NotificationPreferences
+
+from .models import Bid, Booking, Load
+
+
+class MarketplaceTestCase(TestCase):
+    def make_user(self, name, role):
+        company = Company.objects.create(
+            name=name, email=f'{name}@example.com', phone='1', address_line1='x', city='c',
+            state='s', zip_code='1', role=role, tier='full_marketplace', verification_status='verified',
+        )
+        # unusable password keeps user creation fast
+        user = User.objects.create_user(email=company.email, company=company, is_active=True)
+        client = APIClient()
+        client.force_authenticate(user)
+        return user, client
+
+    def make_load(self, **extra):
+        return Load.objects.create(
+            poster=self.shipper, origin='A', destination='B', pickup_date='2027-01-01',
+            delivery_date='2027-01-03', cubic_feet=5, equipment_type='Box Truck',
+            pricing_mode='open_bidding', **extra,
+        )
+
+    def setUp(self):
+        self.shipper, self.shipper_api = self.make_user('shipper', 'shipper')
+        self.carrier, self.carrier_api = self.make_user('carrier', 'carrier')
+        self.rival, self.rival_api = self.make_user('rival', 'carrier')
+        self.load = self.make_load(status='bidding')
+
+    def make_bid(self, carrier=None, status='pending', load=None, **extra):
+        return Bid.objects.create(
+            load=load or self.load, carrier=carrier or self.carrier, amount=100, status=status, **extra,
+        )
+
+    def act(self, bid, action, **data):
+        return self.shipper_api.post(
+            f'/api/marketplace/loads/{bid.load_id}/bids/{bid.id}/{action}/', data, format='json',
+        )
+
+    def types_for(self, user):
+        return list(Notification.objects.filter(recipient=user).values_list('type', flat=True))
+
+
+class BidStateTests(MarketplaceTestCase):
+    def test_settled_bids_cannot_change(self):
+        for status in ('accepted', 'rejected', 'withdrawn'):
+            bid = self.make_bid(status=status)
+            for action in ('reject', 'counter', 'accept'):
+                with self.subTest(status=status, action=action):
+                    self.assertEqual(self.act(bid, action, counter_amount='50').status_code, 400)
+                    bid.refresh_from_db()
+                    self.assertEqual(bid.status, status)
+
+    def test_active_bids_can_be_countered_and_rejected(self):
+        bid = self.make_bid()
+        self.assertEqual(self.act(bid, 'counter', counter_amount='90').status_code, 200)
+        self.assertEqual(self.act(bid, 'counter', counter_amount='80').status_code, 200)
+        self.assertEqual(self.act(bid, 'reject').status_code, 200)
+
+    def test_closed_load_accepts_no_bid_actions(self):
+        bid = self.make_bid(status='countered', counter_amount=90)
+        self.load.status = 'expired'
+        self.load.save()
+        self.assertEqual(self.act(bid, 'accept').status_code, 400)
+        self.assertEqual(self.act(bid, 'counter', counter_amount='50').status_code, 400)
+        res = self.carrier_api.post(f'/api/marketplace/loads/{self.load.id}/bids/mine/accept-counter/')
+        self.assertEqual(res.status_code, 400)
+
+    def test_latest_bid_returned_after_rebid(self):
+        old = self.make_bid(status='withdrawn')
+        Bid.objects.filter(id=old.id).update(placed_at=timezone.now() - timedelta(hours=1))
+        latest = self.make_bid()
+        res = self.carrier_api.get(f'/api/marketplace/loads/{self.load.id}/bids/mine/')
+        self.assertEqual(res.data['data']['id'], str(latest.id))
+
+
+class BidOutcomeNotificationTests(MarketplaceTestCase):
+    def test_accept_notifies_winner_and_losers_only(self):
+        withdrawn = self.make_bid(self.rival, status='withdrawn')
+        losing = self.make_bid(self.rival)
+        res = self.act(self.make_bid(), 'accept')
+        self.assertEqual(res.status_code, 201)
+        note = Notification.objects.get(recipient=self.carrier)
+        self.assertEqual((note.type, note.category, note.target_kind), ('bid_accepted', 'bids', 'booking'))
+        self.assertEqual(str(note.target_id), res.data['data']['booking_id'])
+        self.assertIn(self.load.job_id, note.body)
+        self.assertEqual(self.types_for(self.rival), ['bid_rejected'])
+        withdrawn.refresh_from_db()
+        losing.refresh_from_db()
+        self.assertEqual((withdrawn.status, losing.status), ('withdrawn', 'rejected'))
+
+    def test_accept_counter_notifies_losers(self):
+        self.make_bid(status='countered', counter_amount=90)
+        self.make_bid(self.rival)
+        res = self.carrier_api.post(f'/api/marketplace/loads/{self.load.id}/bids/mine/accept-counter/')
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(self.types_for(self.rival), ['bid_rejected'])
+        self.assertEqual(self.types_for(self.shipper), ['counter_accepted'])
+
+    def test_reject_respects_preference(self):
+        NotificationPreferences.objects.filter(user=self.carrier).update(bid_rejected=False)
+        self.act(self.make_bid(), 'reject')
+        self.act(self.make_bid(self.rival), 'reject')
+        self.assertEqual(self.types_for(self.carrier), [])
+        self.assertEqual(self.types_for(self.rival), ['bid_rejected'])
+
+
+class ReferenceTests(MarketplaceTestCase):
+    def test_job_id_retries_on_collision(self):
+        taken = int(self.load.job_id[-6:])
+        free = (taken + 1) % 10 ** 6
+        with patch('apps.marketplace.models.secrets.randbelow', side_effect=[taken, taken, free]):
+            load = self.make_load()
+        self.assertEqual(load.job_id, f'FTL-{timezone.now().year}-{free:06d}')
+        self.assertLessEqual(len(load.job_id), 15)
+
+    def test_booking_ref_not_reused_after_deletion(self):
+        first, second = (self.book(self.make_load()) for _ in range(2))
+        first.delete()
+        third = self.book(self.make_load())
+        self.assertEqual(int(third.booking_ref[-5:]), int(second.booking_ref[-5:]) + 1)
+
+    def test_booking_ref_retries_on_collision(self):
+        first = self.book(self.make_load())
+        nxt = first.booking_ref[:-1] + '9'
+        with patch.object(Booking, '_generate_booking_ref', side_effect=[first.booking_ref, nxt]):
+            self.assertEqual(self.book(self.make_load()).booking_ref, nxt)
+
+    def test_unrelated_integrity_error_is_not_hidden(self):
+        booking = self.book(self.make_load())
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Booking.objects.create(
+                load=booking.load, bid=booking.bid, shipper=self.shipper, carrier=self.carrier, agreed_price=1,
+            )
+
+    def book(self, load):
+        return Booking.objects.create(
+            load=load, bid=self.make_bid(load=load), shipper=self.shipper, carrier=self.carrier, agreed_price=1,
+        )
