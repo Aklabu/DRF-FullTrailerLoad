@@ -71,8 +71,18 @@ class Company(models.Model):
         return self.access_tier in tiers
 
 
-# Custom manager that uses email as the unique identifier instead of username
+# Custom manager that uses email as the unique identifier instead of username.
+# Emails are case-insensitive: stored in lowercase and matched ignoring case.
 class UserManager(BaseUserManager):
+    @classmethod
+    def normalize_email(cls, email):
+        # Django's default only lowercases the domain; lowercase the whole address
+        return (email or '').strip().lower()
+
+    def get_by_natural_key(self, username):
+        # used by authenticate() at login — match the email whatever its capitalisation
+        return self.get(email__iexact=(username or '').strip())
+
     def create_user(self, email, password=None, **extra_fields):
         if not email:
             raise ValueError('Email is required.')
@@ -115,6 +125,12 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+    def save(self, *args, **kwargs):
+        # keep every saved email lowercase, including ones set in the admin
+        if self.email:
+            self.email = UserManager.normalize_email(self.email)
+        super().save(*args, **kwargs)
 
 
 # DOT and MC compliance numbers for carriers and brokers

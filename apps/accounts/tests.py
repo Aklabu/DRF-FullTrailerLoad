@@ -264,3 +264,53 @@ class AccessTierTests(TestCase):
         me = self.client.get('/api/accounts/me/').json()['data']
         self.assertEqual(me['tier'], 'full_marketplace')
         self.assertEqual(me['access_tier'], 'bulletin_board')
+
+
+# Emails are case-insensitive: stored lowercase, and any capitalisation works at login.
+@override_settings(CACHES=LOCMEM, PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class EmailCaseInsensitiveTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        company = Company.objects.create(
+            name='Case Co', email='mixed@example.com', phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='shipper',
+            tier='bulletin_board', verification_status='basic',
+        )
+        # created with capitals, as an admin or an older sign-up might have
+        self.user = User.objects.create_user(
+            email='  Mixed.Case@Example.COM ', password=PASSWORD, company=company, is_active=True,
+        )
+
+    def post(self, path, **data):
+        return self.client.post(f'/api/accounts/{path}', data, format='json')
+
+    def test_email_is_stored_lowercase(self):
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'mixed.case@example.com')
+
+    def test_login_works_with_any_capitalisation(self):
+        for typed in ['mixed.case@example.com', 'MIXED.CASE@EXAMPLE.COM', 'Mixed.Case@example.com']:
+            res = self.post('login/', email=typed, password=PASSWORD)
+            self.assertEqual(res.status_code, 200, typed)
+
+    def test_login_code_verifies_with_different_capitalisation(self):
+        self.post('login/', email='MIXED.CASE@example.com', password=PASSWORD)
+        code = self.user.otp_codes.first().code
+        res = self.post('otp/verify/', email='mixed.CASE@EXAMPLE.com', otp_code=code, purpose='login_2fa')
+        self.assertIn('access', res.data['data'])
+
+    def test_wrong_password_still_rejected(self):
+        self.assertEqual(self.post('login/', email='MIXED.CASE@EXAMPLE.COM', password='nope-nope-1').status_code, 400)
+
+    def test_cannot_register_same_email_with_different_capitals(self):
+        data = dict(role='shipper', tier='bulletin_board', company_name='Dup',
+                    email='MIXED.case@EXAMPLE.com', phone='1', address_line1='x', city='c',
+                    state='IL', zip_code='1', password=PASSWORD)
+        res = self.client.post('/api/accounts/register/', data, format='multipart')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('already exists', str(res.data))
+
+    def test_forgot_password_finds_account_with_different_capitals(self):
+        self.post('password/forgot/', email='MIXED.CASE@EXAMPLE.COM')
+        self.assertTrue(self.user.otp_codes.filter(purpose='password_reset').exists())
