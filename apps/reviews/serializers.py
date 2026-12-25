@@ -11,7 +11,11 @@ class ReviewWriteSerializer(serializers.Serializer):
         required=False,
         default=dict,
     )
-    review_text = serializers.CharField(required=False, allow_blank=True, default='')
+    # optional: a missing, empty or null review is stored as ''
+    review_text = serializers.CharField(required=False, allow_blank=True, allow_null=True, default='')
+
+    def validate_review_text(self, value):
+        return value or ''
 
     def validate_sub_ratings(self, value):
         # key validation happens in the view after reviewee role is known
