@@ -25,6 +25,14 @@ def _is_active(user):
     return get_user_model().objects.filter(pk=user.pk, is_active=True).exists()
 
 
+@database_sync_to_async
+def _can_message(user):
+    from .permissions import can_use_private_messaging
+    from django.contrib.auth import get_user_model
+    fresh = get_user_model().objects.select_related('company').get(pk=user.pk)
+    return can_use_private_messaging(fresh)
+
+
 # handles real-time direct messages for a single conversation channel
 class DirectMessageConsumer(AsyncWebsocketConsumer):
 
@@ -36,7 +44,8 @@ class DirectMessageConsumer(AsyncWebsocketConsumer):
         token_str = self.scope['query_string'].decode().replace('token=', '').split('&')[0]
         self.user = await _get_user_from_token(token_str)
 
-        if not self.user or not await self._is_participant():
+        # private messaging is a paid feature (verified Bulletin Plus / Marketplace)
+        if not self.user or not await _can_message(self.user) or not await self._is_participant():
             await self.close()
             return
 

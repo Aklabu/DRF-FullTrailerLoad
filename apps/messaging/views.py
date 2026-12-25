@@ -13,6 +13,7 @@ from utils.response import CustomResponse
 from apps.marketplace.models import CapacityPosting, Load
 from apps.notifications import services as notification_service
 
+from .permissions import HasPrivateMessaging
 from .models import (
     CommunityMessage,
     CommunityMessageAttachment,
@@ -38,7 +39,7 @@ def _participant_filter(user):
 
 # returns all conversations for the current user ordered by last message, with total unread count
 class InboxView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasPrivateMessaging]
 
     def get(self, request):
         qs = Conversation.objects.filter(
@@ -75,7 +76,7 @@ class InboxView(APIView):
 
 # returns conversation header + paginated message history (cursor-based, 30 per page)
 class ConversationThreadView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasPrivateMessaging]
 
     def get(self, request, conversation_id):
         try:
@@ -116,7 +117,7 @@ class ConversationThreadView(APIView):
 
 # creates or finds a conversation, saves the message, handles attachments, and broadcasts via WS
 class SendMessageView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasPrivateMessaging]
     parser_classes = [MultiPartParser, FormParser]
 
     @transaction.atomic
@@ -248,7 +249,7 @@ class SendMessageView(APIView):
 
 # upserts a read receipt for the current user — drives unread_count to zero in the inbox
 class MarkReadView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasPrivateMessaging]
 
     def post(self, request, conversation_id):
         try:
@@ -278,7 +279,7 @@ class MarkReadView(APIView):
 
 # lightweight endpoint for the navbar bell — returns only the total unread direct message count
 class UnreadCountView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, HasPrivateMessaging]
 
     def get(self, request):
         conversations = Conversation.objects.filter(_participant_filter(request.user)).prefetch_related(

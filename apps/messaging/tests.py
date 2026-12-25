@@ -163,3 +163,30 @@ class SocketAccessTests(MessagingTestCase):
             self.assertEqual((await socket.receive_output())['type'], 'websocket.close')
         self.assertFalse(await sync_to_async(Message.objects.exists)())
         self.assertFalse(await sync_to_async(CommunityMessage.objects.exists)())
+
+
+# Private messaging is Bulletin Plus / Marketplace, verified by an admin. Community chat stays free.
+class PrivateMessagingTierTests(TestCase):
+    def make_user(self, i, tier, status):
+        company = Company.objects.create(
+            name=f'Co {i}', email=f'm{i}@example.com', phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='shipper',
+            tier=tier, verification_status=status,
+        )
+        return User.objects.create_user(email=company.email, password='x', company=company, is_active=True)
+
+    def test_inbox_needs_a_verified_paid_plan(self):
+        cases = [
+            ('bulletin_board', 'verified', 403),
+            ('bulletin_plus', 'pending', 403),
+            ('full_marketplace', 'pending', 403),
+            ('bulletin_plus', 'verified', 200),
+            ('full_marketplace', 'verified', 200),
+        ]
+        for i, (tier, status, expected) in enumerate(cases):
+            with self.subTest(tier=tier, status=status):
+                client = APIClient()
+                client.force_authenticate(self.make_user(i, tier, status))
+                self.assertEqual(client.get('/api/messages/').status_code, expected)
+                # the community chat is open to everyone
+                self.assertEqual(client.get('/api/community/messages/').status_code, 200)

@@ -58,6 +58,18 @@ class Company(models.Model):
     def __str__(self):
         return f'{self.name} ({self.role})'
 
+    # The plan whose features this company can actually use right now.
+    # Paid plans only count once an admin has verified the company (after payment);
+    # until then — and for any non-verified state — the company gets Free access.
+    @property
+    def access_tier(self):
+        if self.verification_status == self.VerificationStatus.VERIFIED:
+            return self.tier
+        return self.Tier.BULLETIN_BOARD
+
+    def has_access(self, *tiers):
+        return self.access_tier in tiers
+
 
 # Custom manager that uses email as the unique identifier instead of username
 class UserManager(BaseUserManager):

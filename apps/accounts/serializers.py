@@ -41,18 +41,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         data = super().validate(attrs)
         company = getattr(self.user, 'company', None)
 
-        # Block marketplace accounts that haven't completed verification
-        if company:
-            blocked_statuses = (
-                Company.VerificationStatus.PENDING,
-                Company.VerificationStatus.NEEDS_INFO,
-            )
-            if company.tier == Company.Tier.FULL_MARKETPLACE and company.verification_status in blocked_statuses:
-                raise serializers.ValidationError({
-                    'detail': 'Your account is pending verification.',
-                    'code': 'account_not_verified',
-                })
-
+        # Pending paid accounts can log in; they get Free access until an admin verifies them
         if company:
             data['role'] = company.role
             data['tier'] = company.tier
@@ -223,10 +212,12 @@ class ComplianceDocumentSerializer(serializers.ModelSerializer):
 
 # Full read serializer for GET /me/
 class CompanyMeSerializer(serializers.ModelSerializer):
+    access_tier = serializers.CharField(read_only=True)
+
     class Meta:
         model = Company
         fields = (
-            'id', 'email', 'role', 'tier', 'verification_status',
+            'id', 'email', 'role', 'tier', 'access_tier', 'verification_status',
             'name', 'has_seen_onboarding', 'phone',
             'address_line1', 'address_line2', 'city', 'state',
             'zip_code', 'website',
@@ -334,20 +325,8 @@ class LoginOtpSerializer(serializers.Serializer):
 
     def send_otp(self):
         user = self.validated_data['_user']
-        company = getattr(user, 'company', None)
 
-        # Block marketplace accounts that haven't completed admin verification
-        if company:
-            blocked_statuses = (
-                Company.VerificationStatus.PENDING,
-                Company.VerificationStatus.NEEDS_INFO,
-            )
-            if company.tier == Company.Tier.FULL_MARKETPLACE and company.verification_status in blocked_statuses:
-                raise serializers.ValidationError({
-                    'detail': 'Your account is pending verification.',
-                    'code': 'account_not_verified',
-                })
-
+        # Pending paid accounts can log in; they get Free access until an admin verifies them
         code = issue_otp(user, OtpCode.Purpose.LOGIN_2FA)
         if not code:
             raise Throttled(detail='Too many login codes requested. Please try again later.')
@@ -424,7 +403,13 @@ class VerifyOtpSerializer(serializers.Serializer):
                 )
                 company.save(update_fields=['verification_status', 'updated_at'])
             send_welcome_email(user, user.company)
-            return {'verified': True, 'company_id': str(user.company.id)}
+            return {
+                'verified': True,
+                'company_id': str(user.company.id),
+                # lets the sign-up screen tell paid plans they're waiting on payment
+                'tier': user.company.tier,
+                'verification_status': user.company.verification_status,
+            }
 
         if purpose == OtpCode.Purpose.LOGIN_2FA:
             from rest_framework_simplejwt.tokens import RefreshToken

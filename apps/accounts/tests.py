@@ -222,3 +222,45 @@ class CompanyAdminListTests(TestCase):
         self.assertEqual(self.company.verification_status, 'verified')
         self.assertIsNotNone(self.company.reviewed_at)
         self.assertEqual(len(mail.outbox), 1)
+
+
+# Paid plans only unlock once an admin verifies the account (after payment); until then it's Free access.
+@override_settings(CACHES=LOCMEM, PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class AccessTierTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def make_company(self, tier, status, email='a@example.com'):
+        return Company.objects.create(
+            name='Acme', email=email, phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='shipper',
+            tier=tier, verification_status=status,
+        )
+
+    def test_access_tier_follows_verification(self):
+        cases = [
+            ('bulletin_board', 'verified', 'bulletin_board'),
+            ('bulletin_plus', 'pending', 'bulletin_board'),
+            ('full_marketplace', 'pending', 'bulletin_board'),
+            ('full_marketplace', 'needs_info', 'bulletin_board'),
+            ('full_marketplace', 'rejected', 'bulletin_board'),
+            ('bulletin_plus', 'verified', 'bulletin_plus'),
+            ('full_marketplace', 'verified', 'full_marketplace'),
+        ]
+        for i, (tier, status, expected) in enumerate(cases):
+            with self.subTest(tier=tier, status=status):
+                company = self.make_company(tier, status, email=f'c{i}@example.com')
+                self.assertEqual(company.access_tier, expected)
+
+    def test_pending_paid_account_can_log_in_and_sees_its_access_tier(self):
+        company = self.make_company('full_marketplace', 'pending')
+        user = User.objects.create_user(email=company.email, password=PASSWORD, company=company, is_active=True)
+
+        res = self.client.post('/api/accounts/login/', {'email': user.email, 'password': PASSWORD}, format='json')
+        self.assertEqual(res.status_code, 200, res.content)
+
+        self.client.force_authenticate(user)
+        me = self.client.get('/api/accounts/me/').json()['data']
+        self.assertEqual(me['tier'], 'full_marketplace')
+        self.assertEqual(me['access_tier'], 'bulletin_board')

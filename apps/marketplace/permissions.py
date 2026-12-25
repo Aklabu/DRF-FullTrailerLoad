@@ -19,9 +19,8 @@ class IsVerifiedShipperOrBroker(BasePermission):
             return False
         return (
             company.role in (Company.Role.SHIPPER, Company.Role.BROKER)
-            and company.verification_status == Company.VerificationStatus.VERIFIED
-            # Marketplace features are Tier 2 only (see tier comparison)
-            and company.tier == Company.Tier.FULL_MARKETPLACE
+            # Marketplace is Tier 2 only, and only once an admin has verified the account
+            and company.has_access(Company.Tier.FULL_MARKETPLACE)
         )
 
 
@@ -37,9 +36,8 @@ class IsVerifiedCarrier(BasePermission):
             return False
         return (
             company.role == Company.Role.CARRIER
-            and company.verification_status == Company.VerificationStatus.VERIFIED
-            # Marketplace features are Tier 2 only (see tier comparison)
-            and company.tier == Company.Tier.FULL_MARKETPLACE
+            # Marketplace is Tier 2 only, and only once an admin has verified the account
+            and company.has_access(Company.Tier.FULL_MARKETPLACE)
         )
 
 
