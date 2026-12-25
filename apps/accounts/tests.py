@@ -127,3 +127,98 @@ class AuthSecurityTests(TestCase):
         self.user.save()
         self.assertEqual(self.post('otp/resend/', email=self.user.email).status_code, 200)
         self.assertEqual(mail.outbox, [])
+
+
+# confirming the sign-up email verifies the account on every tier
+@override_settings(CACHES=LOCMEM, PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class EmailVerificationStatusTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def make_user(self, tier, status, email):
+        company = Company.objects.create(
+            name='Acme', email=email, phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='shipper',
+            tier=tier, verification_status=status,
+        )
+        return User.objects.create_user(email=email, password=PASSWORD, company=company, is_active=False)
+
+    def confirm(self, user):
+        code = issue_otp(user, 'email_verification')
+        return self.client.post('/api/accounts/otp/verify/', {
+            'email': user.email, 'otp_code': code, 'purpose': 'email_verification',
+        }, format='json')
+
+    def test_free_is_verified_but_paid_plans_wait_for_admin(self):
+        cases = [
+            ('bulletin_board', 'basic', 'verified'),
+            ('bulletin_plus', 'pending', 'pending'),
+            ('full_marketplace', 'pending', 'pending'),
+            ('bulletin_plus', 'basic', 'pending'),  # older paid sign-ups
+        ]
+        for i, (tier, start, expected) in enumerate(cases):
+            with self.subTest(tier=tier, start=start):
+                user = self.make_user(tier, start, f'u{i}@example.com')
+                self.assertEqual(self.confirm(user).status_code, 200)
+                user.refresh_from_db()
+                user.company.refresh_from_db()
+                self.assertTrue(user.is_active)
+                self.assertEqual(user.company.verification_status, expected)
+                self.assertEqual(user.company.tier, tier)
+
+    def test_admin_verify_keeps_the_plan(self):
+        from django.contrib.messages.storage.fallback import FallbackStorage
+        from django.test import RequestFactory
+        from .admin import approve_as_verified
+        user = self.make_user('bulletin_plus', 'pending', 'plus@example.com')
+        request = RequestFactory().post('/')
+        request.session = {}
+        request._messages = FallbackStorage(request)
+        approve_as_verified(None, request, Company.objects.filter(pk=user.company.pk))
+        user.company.refresh_from_db()
+        self.assertEqual(user.company.verification_status, 'verified')
+        self.assertEqual(user.company.tier, 'bulletin_plus')
+
+    def test_admin_decisions_are_not_overwritten(self):
+        for i, status in enumerate(['rejected', 'needs_info']):
+            with self.subTest(status=status):
+                user = self.make_user('full_marketplace', status, f'r{i}@example.com')
+                self.assertEqual(self.confirm(user).status_code, 200)
+                user.company.refresh_from_db()
+                self.assertEqual(user.company.verification_status, status)
+
+
+# Companies list: name + email link to the detail page; tier / status editable inline
+@override_settings(CACHES=LOCMEM, PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class CompanyAdminListTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser(email='boss@example.com', password=PASSWORD)
+        self.client.force_login(self.admin)
+        self.company = Company.objects.create(
+            name='Acme', email='acme@example.com', phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='shipper',
+            tier='bulletin_plus', verification_status='pending',
+        )
+
+    def test_list_links_email_and_shows_dropdowns(self):
+        html = self.client.get('/admin/accounts/company/').content.decode()
+        detail = f'/admin/accounts/company/{self.company.pk}/change/'
+        self.assertGreaterEqual(html.count(detail), 2)  # name + email
+        self.assertIn('name="form-0-tier"', html)
+        self.assertIn('name="form-0-verification_status"', html)
+
+    def test_inline_verify_sets_review_date_and_emails(self):
+        res = self.client.post('/admin/accounts/company/', {
+            'form-TOTAL_FORMS': '1', 'form-INITIAL_FORMS': '1',
+            'form-0-id': str(self.company.pk),
+            'form-0-tier': 'full_marketplace',
+            'form-0-verification_status': 'verified',
+            '_save': 'Save',
+        })
+        self.assertEqual(res.status_code, 302)
+        self.company.refresh_from_db()
+        self.assertEqual(self.company.tier, 'full_marketplace')
+        self.assertEqual(self.company.verification_status, 'verified')
+        self.assertIsNotNone(self.company.reviewed_at)
+        self.assertEqual(len(mail.outbox), 1)

@@ -56,17 +56,18 @@ def approve_as_basic(modeladmin, request, queryset):
     messages.success(request, f'{updated} company/companies approved as Basic.')
 
 
-@admin.action(description='⭐ Approve as Verified (full marketplace tier)')
+@admin.action(description='⭐ Mark as Verified (payment completed — keeps their plan)')
 def approve_as_verified(modeladmin, request, queryset):
+    # Verifies the company on the plan it already has (Tier 1B or Tier 2).
+    # To move a company to another plan, change its Tier field first.
     updated = queryset.update(
         verification_status=Company.VerificationStatus.VERIFIED,
-        tier=Company.Tier.FULL_MARKETPLACE,
         reviewed_at=timezone.now(),
         rejection_reason='',
         info_requested='',
     )
     for company in queryset:
-        send_verification_approved_email(company, 'Verified')
+        send_verification_approved_email(company, company.get_tier_display())
     messages.success(request, f'{updated} company/companies approved as Verified.')
 
 
@@ -96,6 +97,10 @@ def reject_company(modeladmin, request, queryset):
 @admin.register(Company)
 class CompanyAdmin(UnfoldModelAdmin):
     list_display = ('name', 'email', 'role', 'tier', 'verification_status', 'submitted_at', 'reviewed_at')
+    # Name and email both open the company's detail page
+    list_display_links = ('name', 'email')
+    # Tier and verification change straight from the list (dropdowns + Save button)
+    list_editable = ('tier', 'verification_status')
     list_filter = ('role', 'tier', 'verification_status')
     search_fields = ('name', 'email')
     readonly_fields = ('id', 'created_at', 'updated_at', 'submitted_at', 'reviewed_at')
@@ -121,6 +126,28 @@ class CompanyAdmin(UnfoldModelAdmin):
             'classes': ('collapse',),
         }),
     )
+
+    # Runs for the list dropdowns and the detail page alike. When an admin changes
+    # the verification status by hand, record the review date and send the same
+    # email the bulk actions send, so every path behaves the same.
+    def save_model(self, request, obj, form, change):
+        status_changed = change and 'verification_status' in form.changed_data
+        if status_changed and obj.verification_status in (
+            Company.VerificationStatus.VERIFIED,
+            Company.VerificationStatus.NEEDS_INFO,
+            Company.VerificationStatus.REJECTED,
+        ):
+            obj.reviewed_at = timezone.now()
+        super().save_model(request, obj, form, change)
+
+        if not status_changed:
+            return
+        if obj.verification_status == Company.VerificationStatus.VERIFIED:
+            send_verification_approved_email(obj, obj.get_tier_display())
+        elif obj.verification_status == Company.VerificationStatus.NEEDS_INFO:
+            send_needs_info_email(obj)
+        elif obj.verification_status == Company.VerificationStatus.REJECTED:
+            send_verification_rejected_email(obj)
 
 
 # Extends Django's built-in UserAdmin, swapping username for email

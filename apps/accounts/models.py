@@ -9,8 +9,8 @@ from django.utils import timezone
 # Primary entity — one Company per registered account
 class Company(models.Model):
     class Role(models.TextChoices):
-        SHIPPER = 'shipper', 'Shipper'
-        BROKER = 'broker', 'Broker'
+        SHIPPER = 'shipper', 'Moving Company'
+        BROKER = 'broker', 'Household Goods Broker'
         CARRIER = 'carrier', 'Carrier'
 
     class Tier(models.TextChoices):

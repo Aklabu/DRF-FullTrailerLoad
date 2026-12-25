@@ -9,7 +9,7 @@ def _company(user):
 
 # blocks anyone who is not a verified shipper or broker
 class IsVerifiedShipperOrBroker(BasePermission):
-    message = 'Only verified shippers or brokers can perform this action.'
+    message = 'Only verified moving companies or household goods brokers on the Marketplace plan can perform this action.'
 
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
@@ -20,12 +20,14 @@ class IsVerifiedShipperOrBroker(BasePermission):
         return (
             company.role in (Company.Role.SHIPPER, Company.Role.BROKER)
             and company.verification_status == Company.VerificationStatus.VERIFIED
+            # Marketplace features are Tier 2 only (see tier comparison)
+            and company.tier == Company.Tier.FULL_MARKETPLACE
         )
 
 
 # blocks anyone who is not a verified carrier
 class IsVerifiedCarrier(BasePermission):
-    message = 'Only verified carriers can perform this action.'
+    message = 'Only verified carriers on the Marketplace plan can perform this action.'
 
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
@@ -36,6 +38,8 @@ class IsVerifiedCarrier(BasePermission):
         return (
             company.role == Company.Role.CARRIER
             and company.verification_status == Company.VerificationStatus.VERIFIED
+            # Marketplace features are Tier 2 only (see tier comparison)
+            and company.tier == Company.Tier.FULL_MARKETPLACE
         )
 
 

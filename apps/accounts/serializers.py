@@ -133,13 +133,14 @@ class RegisterSerializer(serializers.Serializer):
             website=validated_data.get('website', ''),
             role=validated_data['role'],
             tier=tier,
-            # Full marketplace starts as pending; lower tiers get basic access immediately
+            # Paid plans (Tier 1B / Tier 2) start pending until an admin verifies them
+            # after payment; Free starts basic and becomes verified on email confirmation.
             verification_status=(
                 Company.VerificationStatus.PENDING
-                if tier == Company.Tier.FULL_MARKETPLACE
+                if tier != Company.Tier.BULLETIN_BOARD
                 else Company.VerificationStatus.BASIC
             ),
-            submitted_at=now if tier == Company.Tier.FULL_MARKETPLACE else None,
+            submitted_at=now if tier != Company.Tier.BULLETIN_BOARD else None,
         )
 
         DotMcInfo.objects.create(
@@ -406,6 +407,22 @@ class VerifyOtpSerializer(serializers.Serializer):
         if purpose == OtpCode.Purpose.EMAIL_VERIFICATION:
             user.is_active = True
             user.save(update_fields=['is_active'])
+            # Free (Tier 1A): a confirmed email verifies the account.
+            # Paid plans (Tier 1B / Tier 2) stay pending until an admin marks them
+            # verified after payment. Only sign-up states are touched, so an admin's
+            # rejected / needs-info decision is never overwritten.
+            company = getattr(user, 'company', None)
+            if company and company.verification_status in (
+                Company.VerificationStatus.UNVERIFIED,
+                Company.VerificationStatus.BASIC,
+                Company.VerificationStatus.PENDING,
+            ):
+                company.verification_status = (
+                    Company.VerificationStatus.VERIFIED
+                    if company.tier == Company.Tier.BULLETIN_BOARD
+                    else Company.VerificationStatus.PENDING
+                )
+                company.save(update_fields=['verification_status', 'updated_at'])
             send_welcome_email(user, user.company)
             return {'verified': True, 'company_id': str(user.company.id)}
 

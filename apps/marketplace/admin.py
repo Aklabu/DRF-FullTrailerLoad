@@ -81,7 +81,7 @@ class BookingAdmin(UnfoldModelAdmin):
 
     def shipper_email(self, obj):
         return obj.shipper.email
-    shipper_email.short_description = 'Shipper'
+    shipper_email.short_description = 'Moving Company'
 
     def carrier_email(self, obj):
         return obj.carrier.email

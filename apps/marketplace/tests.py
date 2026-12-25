@@ -147,3 +147,24 @@ class ReferenceTests(MarketplaceTestCase):
         return Booking.objects.create(
             load=load, bid=self.make_bid(load=load), shipper=self.shipper, carrier=self.carrier, agreed_price=1,
         )
+
+
+# verified alone is not enough — Marketplace endpoints are Tier 2 only
+class MarketplaceTierPermissionTests(TestCase):
+    def check(self, perm, role, tier, status='verified'):
+        from types import SimpleNamespace
+        from apps.accounts.models import Company
+        from apps.marketplace.permissions import IsVerifiedCarrier, IsVerifiedShipperOrBroker
+        company = Company(role=role, tier=tier, verification_status=status)
+        user = SimpleNamespace(is_authenticated=True, company=company)
+        cls = IsVerifiedCarrier if perm == 'carrier' else IsVerifiedShipperOrBroker
+        return cls().has_permission(SimpleNamespace(user=user), None)
+
+    def test_only_verified_marketplace_tier_passes(self):
+        for tier in ('bulletin_board', 'bulletin_plus'):
+            self.assertFalse(self.check('shipper', 'shipper', tier))
+            self.assertFalse(self.check('carrier', 'carrier', tier))
+        self.assertTrue(self.check('shipper', 'shipper', 'full_marketplace'))
+        self.assertTrue(self.check('shipper', 'broker', 'full_marketplace'))
+        self.assertTrue(self.check('carrier', 'carrier', 'full_marketplace'))
+        self.assertFalse(self.check('carrier', 'carrier', 'full_marketplace', status='pending'))
