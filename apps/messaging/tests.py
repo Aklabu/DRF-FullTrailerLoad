@@ -73,7 +73,7 @@ class SendMessageTests(MessagingTestCase):
         cases = {
             'You cannot message your own company.': {'recipient_id': self.shipper.company_id},
             'Load not found.': {'recipient_id': to, 'load_id': MISSING_ID},
-            'Capacity posting not found.': {'recipient_id': to, 'capacity_id': MISSING_ID},
+            'Truck posting not found.': {'recipient_id': to, 'capacity_id': MISSING_ID},
             'Recipient not found or invalid.': {'recipient_id': MISSING_ID},
             'Conversation not found.': {'conversation_id': MISSING_ID},
         }

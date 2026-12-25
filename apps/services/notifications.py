@@ -2,7 +2,7 @@ from django.conf import settings
 from django.core.mail import send_mail
 
 
-NOTIFY_EMAIL = 'FTLelelc@gmail.com'
+NOTIFY_EMAIL = 'Info@Fulltrailerload.com'
 
 
 # notification to the FTL team inbox on every new contact submission

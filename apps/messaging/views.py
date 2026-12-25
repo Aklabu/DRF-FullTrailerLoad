@@ -210,7 +210,7 @@ class SendMessageView(APIView):
 
         if capacity_id:
             if not CapacityPosting.objects.filter(id=capacity_id).exists():
-                raise ValidationError({'detail': 'Capacity posting not found.'})
+                raise ValidationError({'detail': 'Truck posting not found.'})
             return Conversation.objects.get_or_create(**pair, capacity_posting_id=capacity_id)[0]
 
         # board and general chats have no unique constraint, so reuse the oldest match

@@ -222,7 +222,7 @@ class CapacityPosting(models.Model):
         ordering = ['-posted_at']
 
     def __str__(self):
-        return f'Capacity {self.origin} → {self.destination} ({self.carrier.email})'
+        return f'Truck {self.origin} → {self.destination} ({self.carrier.email})'
 
 
 # a shipper or broker expressing interest in a carrier's capacity posting

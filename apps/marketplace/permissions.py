@@ -59,7 +59,7 @@ class IsBookingParty(BasePermission):
 
 # object-level guard — only the carrier who created the capacity posting can access
 class IsCapacityOwner(BasePermission):
-    message = 'You do not own this capacity posting.'
+    message = 'You do not own this truck posting.'
 
     def has_object_permission(self, request, view, obj):
         return obj.carrier == request.user

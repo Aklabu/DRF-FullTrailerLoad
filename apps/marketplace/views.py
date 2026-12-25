@@ -741,7 +741,7 @@ class CapacityCreateView(APIView):
         serializer.is_valid(raise_exception=True)
         posting = serializer.save(carrier=request.user)
         return CustomResponse.success(
-            message='Capacity posted.',
+            message='Truck posted.',
             data=CapacityPostingReadSerializer(posting).data,
             status_code=status.HTTP_201_CREATED,
         )
@@ -762,7 +762,7 @@ class MyCapacityView(APIView):
         )
 
         return CustomResponse.success(
-            message='Capacity postings retrieved.',
+            message='Truck postings retrieved.',
             data={
                 'active': CapacityPostingReadSerializer(active, many=True).data,
                 'past': CapacityPostingReadSerializer(past, many=True).data,
