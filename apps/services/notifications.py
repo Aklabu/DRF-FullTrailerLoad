@@ -74,3 +74,32 @@ def send_urgent_alert_email(ticket):
         recipient_list=[support_inbox],
         fail_silently=True,
     )
+
+
+# notification to the FTL team when a signed-in user asks to upgrade their plan.
+# Raises on failure (no fail_silently) so the user is told if the request didn't go through.
+def send_upgrade_request_email(user, company, requested_tier_label, admin_url):
+    lines = [
+        'A user has requested a plan upgrade.',
+        '',
+        f'Requested plan:  {requested_tier_label}',
+        f'Current plan:    {company.get_tier_display()} ({company.get_verification_status_display()})',
+        '',
+        f'Company:         {company.name}',
+        f'Role:            {company.get_role_display()}',
+        f'Account email:   {user.email}',
+        f'Company email:   {company.email}',
+        f'Phone:           {company.phone}',
+        f'Address:         {company.address_line1}, {company.city}, {company.state} {company.zip_code}',
+        '',
+        f'Review in admin: {admin_url}',
+        '',
+        'Next step: review the request, then send the contract to the customer.',
+    ]
+    send_mail(
+        subject=f'Upgrade request: {company.name} → {requested_tier_label}',
+        message='\n'.join(lines),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[NOTIFY_EMAIL],
+        fail_silently=False,
+    )

@@ -226,6 +226,43 @@ class OnboardingSeenView(APIView):
         )
 
 
+# Signed-in user asks to move to a higher plan. Emails the FTL team; the plan itself only
+# changes after FTL reviews the request, sends the contract and updates it in the admin.
+class UpgradeRequestView(APIView):
+    permission_classes = [IsAuthenticated]
+    PAID_ORDER = ['bulletin_board', 'bulletin_plus', 'full_marketplace']
+
+    def post(self, request):
+        import logging
+        from django.urls import reverse
+        from apps.services.notifications import send_upgrade_request_email
+        from .models import Company
+
+        company = getattr(request.user, 'company', None)
+        if not company:
+            return CustomResponse.error('No company is linked to this account.', status_code=400)
+
+        tier = request.data.get('tier')
+        labels = dict(Company.Tier.choices)
+        if tier not in ('bulletin_plus', 'full_marketplace'):
+            return CustomResponse.error('Choose Bulletin Plus or Full Marketplace.', status_code=400,
+                                        errors={'tier': ['Choose Bulletin Plus or Full Marketplace.']})
+        if self.PAID_ORDER.index(tier) <= self.PAID_ORDER.index(company.access_tier):
+            return CustomResponse.error('Your account already has this plan or a higher one.', status_code=400,
+                                        errors={'tier': ['Your account already has this plan or a higher one.']})
+
+        admin_url = request.build_absolute_uri(reverse('admin:accounts_company_change', args=[company.pk]))
+        try:
+            send_upgrade_request_email(request.user, company, labels[tier], admin_url)
+        except Exception:
+            logging.getLogger(__name__).exception('Upgrade request email failed for company %s', company.pk)
+            return CustomResponse.error(
+                "We couldn't send your request right now. Please try again in a few minutes.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return CustomResponse.success(message='Upgrade request received.', data={'tier': tier})
+
+
 # Always returns 200 to avoid leaking whether an email is registered
 class ForgotPasswordView(APIView):
     permission_classes = [AllowAny]

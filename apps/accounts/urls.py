@@ -10,6 +10,7 @@ from .views import (
     LogoutView,
     MeView,
     OnboardingSeenView,
+    UpgradeRequestView,
     RegisterView,
     ResendVerificationView,
     ResetPasswordView,
@@ -32,6 +33,7 @@ urlpatterns = [
     path('me/documents/<uuid:doc_id>/', DocumentDetailView.as_view(), name='accounts-me-document-detail'),
     path('me/verification-status/', VerificationStatusView.as_view(), name='accounts-verification-status'),
     path('me/onboarding-seen/', OnboardingSeenView.as_view(), name='accounts-onboarding-seen'),
+    path('me/upgrade-request/', UpgradeRequestView.as_view(), name='accounts-upgrade-request'),
     # Password
     path('password/forgot/', ForgotPasswordView.as_view(), name='accounts-password-forgot'),
     path('password/reset/', ResetPasswordView.as_view(), name='accounts-password-reset'),

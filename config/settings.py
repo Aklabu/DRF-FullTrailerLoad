@@ -4,6 +4,7 @@ Django settings for config project.
 
 import os
 from pathlib import Path
+from django.templatetags.static import static
 from datetime import timedelta
 import environ
 
@@ -149,13 +150,22 @@ if not DEBUG:
     CSRF_COOKIE_SECURE = True
 
 # Email Configuration
-EMAIL_BACKEND = env('EMAIL_BACKEND', default='django.core.mail.backends.console.EmailBackend')
-EMAIL_HOST = env('EMAIL_HOST', default='smtp.gmail.com')
+# Email — Hostinger SMTP (info@fulltrailerload.com). Values come from .env;
+# the password is the Hostinger third-party app password and must never be committed.
+EMAIL_BACKEND = env('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
+EMAIL_HOST = env('EMAIL_HOST', default='smtp.hostinger.com')
 EMAIL_PORT = env.int('EMAIL_PORT', default=587)
 EMAIL_USE_TLS = env.bool('EMAIL_USE_TLS', default=True)
-EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='')
+EMAIL_USE_SSL = env.bool('EMAIL_USE_SSL', default=False)
+EMAIL_HOST_USER = env('EMAIL_HOST_USER', default='info@fulltrailerload.com')
 EMAIL_HOST_PASSWORD = env('EMAIL_HOST_PASSWORD', default='')
-DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='noreply@example.com')
+EMAIL_TIMEOUT = env.int('EMAIL_TIMEOUT', default=20)  # don't let a slow mail server hang requests
+DEFAULT_FROM_EMAIL = env('DEFAULT_FROM_EMAIL', default='info@fulltrailerload.com')
+SERVER_EMAIL = env('SERVER_EMAIL', default='info@fulltrailerload.com')
+
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    from django.core.exceptions import ImproperlyConfigured
+    raise ImproperlyConfigured('Set only one of EMAIL_USE_TLS (port 587) or EMAIL_USE_SSL (port 465).')
 
 # Django Channels — use Redis as the channel layer backend
 ASGI_APPLICATION = 'config.asgi.application'
@@ -198,6 +208,10 @@ UNFOLD = {
     "SHOW_HISTORY": True,
     "SHOW_VIEW_ON_SITE": False,
     "BORDER_RADIUS": "6px",
+    # readable dropdown options in dark mode (apps/accounts/static/accounts/admin-overrides.css)
+    "STYLES": [
+        lambda request: static("accounts/admin-overrides.css"),
+    ],
     "COLORS": {
         # base (neutral grey) — keeps chrome clean against the orange accent
         "base": {

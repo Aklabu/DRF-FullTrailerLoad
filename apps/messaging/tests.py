@@ -190,3 +190,28 @@ class PrivateMessagingTierTests(TestCase):
                 self.assertEqual(client.get('/api/messages/').status_code, expected)
                 # the community chat is open to everyone
                 self.assertEqual(client.get('/api/community/messages/').status_code, 200)
+
+
+# Images and documents can be attached in both direct messages and Community Chat
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
+class AttachmentUploadTests(MessagingTestCase):
+    PNG = (b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89'
+           b'\x00\x00\x00\rIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82')
+
+    def files(self):
+        return [SimpleUploadedFile('photo.png', self.PNG, content_type='image/png'),
+                SimpleUploadedFile('rate.pdf', b'%PDF-1.4 test', content_type='application/pdf')]
+
+    def test_direct_message_with_image_and_document(self):
+        conv = self.make_conversation()
+        with patch('apps.messaging.views.broadcast_message', create=True):
+            res = self.send(conversation_id=str(conv.id), attachments=self.files())
+        self.assertEqual(res.status_code, 201, res.content)
+        msg = Message.objects.get()
+        self.assertEqual(sorted(a.name for a in msg.attachments.all()), ['photo.png', 'rate.pdf'])
+
+    def test_community_message_with_image_and_document(self):
+        res = self.shipper_api.post('/api/community/messages/send/', {'attachments': self.files()}, format='multipart')
+        self.assertIn(res.status_code, (200, 201), res.content)
+        msg = CommunityMessage.objects.get()
+        self.assertEqual(sorted((a.name, a.type) for a in msg.attachments.all()), [('photo.png', 'image'), ('rate.pdf', 'file')])

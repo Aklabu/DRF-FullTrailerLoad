@@ -1,0 +1,29 @@
+/* Admin (Unfold) fixes. Loaded through UNFOLD["STYLES"] in config/settings.py. */
+
+/* Dark theme: native dropdown lists (the bulk "Select action" menu and the inline
+   Tier / Verification dropdowns) otherwise draw dark text on a dark background. */
+html.dark select {
+  color-scheme: dark;
+}
+
+html.dark select option,
+html.dark select optgroup {
+  background-color: #1f2937;
+  color: #f3f4f6;
+}
+
+html.dark select option:disabled {
+  color: #9ca3af;
+}
+
+html.dark select option:checked {
+  background-color: #c2410c;
+  color: #ffffff;
+}
+
+/* Light theme: keep options dark-on-white even inside coloured bars */
+html:not(.dark) select option,
+html:not(.dark) select optgroup {
+  background-color: #ffffff;
+  color: #111827;
+}

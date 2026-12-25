@@ -314,3 +314,54 @@ class EmailCaseInsensitiveTests(TestCase):
     def test_forgot_password_finds_account_with_different_capitals(self):
         self.post('password/forgot/', email='MIXED.CASE@EXAMPLE.COM')
         self.assertTrue(self.user.otp_codes.filter(purpose='password_reset').exists())
+
+
+# "Request upgrade" emails the FTL team and never changes the plan by itself
+@override_settings(CACHES=LOCMEM, PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class UpgradeRequestTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.company = Company.objects.create(
+            name='Upgrade Movers', email='up@example.com', phone='555', address_line1='1 Main',
+            city='Austin', state='TX', zip_code='73301', role='shipper',
+            tier='bulletin_board', verification_status='verified',
+        )
+        self.user = User.objects.create_user(email='up@example.com', password=PASSWORD, company=self.company, is_active=True)
+        self.client.force_authenticate(self.user)
+
+    def request(self, tier):
+        return self.client.post('/api/accounts/me/upgrade-request/', {'tier': tier}, format='json')
+
+    def test_request_emails_the_team_and_keeps_the_plan(self):
+        res = self.request('bulletin_plus')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        msg = mail.outbox[0]
+        self.assertEqual(msg.to, ['Info@Fulltrailerload.com'])
+        self.assertIn('Upgrade Movers', msg.subject)
+        self.assertIn('Bulletin Plus', msg.subject)
+        for detail in ['up@example.com', '555', 'Austin', 'Moving Company', '/admin/accounts/company/']:
+            self.assertIn(detail, msg.body)
+        self.company.refresh_from_db()
+        self.assertEqual(self.company.tier, 'bulletin_board')  # unchanged until FTL approves
+
+    def test_cannot_request_current_or_lower_plan(self):
+        self.company.tier = 'full_marketplace'
+        self.company.save()
+        self.assertEqual(self.request('bulletin_plus').status_code, 400)
+        self.assertEqual(self.request('full_marketplace').status_code, 400)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_rejects_free_or_unknown_plan(self):
+        self.assertEqual(self.request('bulletin_board').status_code, 400)
+        self.assertEqual(self.request('gold').status_code, 400)
+
+    def test_requires_sign_in(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.request('bulletin_plus').status_code, 401)
+
+    def test_email_failure_is_reported(self):
+        with patch('apps.services.notifications.send_mail', side_effect=OSError('smtp down')):
+            res = self.request('full_marketplace')
+        self.assertEqual(res.status_code, 503)
