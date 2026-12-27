@@ -1,7 +1,7 @@
 from django.contrib import admin
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
 
-from .models import AuditLog, Bid, Booking, CapacityOffer, CapacityPosting, Load
+from .models import AuditLog, Bid, Booking, CapacityOffer, CapacityPosting, JobDetails, Load
 
 
 # read-only inline showing all bids on a load in the admin change page
@@ -69,11 +69,26 @@ class BidAdmin(UnfoldModelAdmin):
 
 
 # admin view for confirmed bookings — read-only booking_ref
+# read-only job details the mover/broker sent the carrier
+class JobDetailsInline(admin.StackedInline):
+    model = JobDetails
+    extra = 0
+    can_delete = False
+    readonly_fields = ('submitted_by', 'submitted_at', 'updated_at')
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Booking)
 class BookingAdmin(UnfoldModelAdmin):
     list_display = ('booking_ref', 'load_job_id', 'shipper_email', 'carrier_email', 'agreed_price', 'confirmed_at')
     search_fields = ('booking_ref', 'load__job_id', 'shipper__email', 'carrier__email')
     readonly_fields = ('id', 'booking_ref', 'confirmed_at')
+    inlines = [JobDetailsInline]
 
     def load_job_id(self, obj):
         return obj.load.job_id

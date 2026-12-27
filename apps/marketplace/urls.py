@@ -6,6 +6,7 @@ from .views import (
     BidCounterView,
     BidRejectView,
     BookingCompleteView,
+    BookingJobDetailsView,
     BookingDetailView,
     CapacityCreateView,
     CapacityDeactivateView,
@@ -43,6 +44,7 @@ urlpatterns = [
     # bookings
     path('bookings/<uuid:booking_id>/', BookingDetailView.as_view(), name='marketplace-booking-detail'),
     path('bookings/<uuid:booking_id>/complete/', BookingCompleteView.as_view(), name='marketplace-booking-complete'),
+    path('bookings/<uuid:booking_id>/job-details/', BookingJobDetailsView.as_view(), name='marketplace-booking-job-details'),
 
     # carrier-specific
     path('carrier/my-bids/', MyBidsView.as_view(), name='marketplace-my-bids'),

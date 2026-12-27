@@ -174,6 +174,55 @@ class Booking(models.Model):
         return f'{self.booking_ref} — {self.load.job_id}'
 
 
+# the full job details either party on a booking submits once a load is booked —
+# street addresses, times and contacts stay off the listing until then
+class JobDetails(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    booking = models.OneToOneField(Booking, on_delete=models.CASCADE, related_name='job_details')
+
+    pickup_address = models.CharField(max_length=255)
+    pickup_city = models.CharField(max_length=100)
+    pickup_state = models.CharField(max_length=50)
+    pickup_zip = models.CharField(max_length=10)
+    pickup_date = models.DateField()
+    pickup_time_from = models.TimeField()
+    # end of the pickup window — blank means an exact time
+    pickup_time_to = models.TimeField(null=True, blank=True)
+    pickup_contact_name = models.CharField(max_length=120, blank=True)
+    pickup_contact_phone = models.CharField(max_length=30, blank=True)
+
+    delivery_address = models.CharField(max_length=255)
+    delivery_city = models.CharField(max_length=100)
+    delivery_state = models.CharField(max_length=50)
+    delivery_zip = models.CharField(max_length=10)
+    delivery_date = models.DateField()
+    delivery_time_from = models.TimeField()
+    delivery_time_to = models.TimeField(null=True, blank=True)
+    delivery_contact_name = models.CharField(max_length=120, blank=True)
+    delivery_contact_phone = models.CharField(max_length=30, blank=True)
+
+    cubic_feet = models.PositiveIntegerField()
+    weight = models.PositiveIntegerField(null=True, blank=True)
+    item_count = models.PositiveIntegerField(null=True, blank=True)
+    shipment_description = models.TextField(blank=True)
+    special_instructions = models.TextField(blank=True)
+
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='+',
+    )
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name_plural = 'job details'
+
+    def __str__(self):
+        return f'Job details for {self.booking}'
+
+
 # immutable event log attached to a load for shipper/broker transparency
 class AuditLog(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

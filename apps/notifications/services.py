@@ -103,6 +103,7 @@ def _build_title(notification_type: str, meta: Optional[Dict] = None) -> str:
         'counter_accepted': "Counter accepted",
         'bid_accepted': f"Bid accepted: ${meta.get('agreed_price', '0')}",
         'bid_rejected': "Bid not selected",
+        'job_details': "Job details updated" if meta.get('updated') else "Job details received",
         'review_received': f"New {meta.get('rating', 5)}-star review",
         'new_message': f"New message from {meta.get('sender_name', 'someone')}",
     }
@@ -119,6 +120,7 @@ def _build_body(notification_type: str, meta: Optional[Dict] = None) -> str:
         'counter_accepted': f"{meta.get('carrier_name', 'The carrier')} accepted your counter offer of ${meta.get('agreed_price', '0')}",
         'bid_accepted': f"Your bid on {meta.get('job_id', 'a load')} was accepted. The load is booked.",
         'bid_rejected': f"Your bid on {meta.get('job_id', 'a load')} was not accepted",
+        'job_details': f"{meta.get('sender_name', 'The other party')} {'updated' if meta.get('updated') else 'sent'} the job details for {meta.get('job_id', 'your booked job')}",
         'review_received': f"{meta.get('reviewer_name', 'Someone')} left you a {meta.get('rating', 5)}-star review",
         'new_message': f"You have {meta.get('count', 1)} new message(s) from {meta.get('sender_name', 'someone')}",
     }

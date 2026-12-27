@@ -10,6 +10,7 @@ class Notification(models.Model):
         ('counter_accepted', 'Counter Accepted'),
         ('bid_accepted', 'Bid Accepted'),
         ('bid_rejected', 'Bid Rejected'),
+        ('job_details', 'Job Details'),
         ('review_received', 'Review Received'),
         ('new_message', 'New Message'),
     ]
@@ -38,6 +39,7 @@ class Notification(models.Model):
         'counter_accepted': 'bids',
         'bid_accepted': 'bids',
         'bid_rejected': 'bids',
+        'job_details': 'bids',
         'review_received': 'reviews',
         'new_message': 'messages',
     }
@@ -98,6 +100,7 @@ class NotificationPreferences(models.Model):
     counter_accepted = models.BooleanField(default=True)
     bid_accepted = models.BooleanField(default=True)
     bid_rejected = models.BooleanField(default=True)
+    job_details = models.BooleanField(default=True)
     review_received = models.BooleanField(default=True)
     new_message = models.BooleanField(default=True)
     updated_at = models.DateTimeField(auto_now=True)

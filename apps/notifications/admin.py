@@ -37,7 +37,7 @@ class NotificationAdmin(admin.ModelAdmin):
 class NotificationPreferencesAdmin(admin.ModelAdmin):
     list_display = [
         'user', 'bid_placed', 'bid_countered', 'counter_accepted',
-        'bid_accepted', 'bid_rejected',
+        'bid_accepted', 'bid_rejected', 'job_details',
         'review_received', 'new_message', 'updated_at'
     ]
     search_fields = ['user__email']
@@ -51,7 +51,7 @@ class NotificationPreferencesAdmin(admin.ModelAdmin):
         ('Notification Preferences', {
             'fields': (
                 'bid_placed', 'bid_countered', 'counter_accepted',
-                'bid_accepted', 'bid_rejected',
+                'bid_accepted', 'bid_rejected', 'job_details',
                 'review_received', 'new_message'
             )
         }),

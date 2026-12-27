@@ -2,7 +2,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from apps.accounts.models import Company
-from .models import AuditLog, Bid, Booking, CapacityOffer, CapacityPosting, Load
+from .models import AuditLog, Bid, Booking, CapacityOffer, CapacityPosting, JobDetails, Load
 
 
 # safe carrier summary — never exposes email or phone
@@ -204,8 +204,35 @@ class BookingLoadSerializer(serializers.ModelSerializer):
         model = Load
         fields = (
             'id', 'origin', 'destination', 'pickup_date', 'delivery_date',
-            'cubic_feet', 'equipment_type',
+            'cubic_feet', 'weight', 'equipment_type', 'special_requirements',
         )
+
+
+# full job details sent by either party after booking — validated as one schedule
+class JobDetailsSerializer(serializers.ModelSerializer):
+    # company that last saved the details
+    submitted_by_company = serializers.CharField(source='submitted_by.company.name', read_only=True, default=None)
+
+    class Meta:
+        model = JobDetails
+        exclude = ('booking', 'submitted_by')
+        read_only_fields = ('id', 'submitted_at', 'updated_at')
+
+    def validate(self, attrs):
+        errors = {}
+        for stop in ('pickup', 'delivery'):
+            start, end = attrs.get(f'{stop}_time_from'), attrs.get(f'{stop}_time_to')
+            if start and end and end <= start:
+                errors[f'{stop}_time_to'] = 'The window must end after it starts.'
+        pickup, delivery = attrs.get('pickup_date'), attrs.get('delivery_date')
+        if pickup and delivery:
+            if delivery < pickup:
+                errors['delivery_date'] = 'Delivery date must be on or after the pickup date.'
+            elif delivery == pickup and attrs['delivery_time_from'] < attrs['pickup_time_from']:
+                errors['delivery_time_from'] = 'Same-day delivery must start after pickup.'
+        if errors:
+            raise serializers.ValidationError(errors)
+        return attrs
 
 
 # full booking detail including contact info for both parties
@@ -215,6 +242,12 @@ class BookingSerializer(serializers.ModelSerializer):
     carrier = BookingPartySerializer(read_only=True)
     job_id = serializers.CharField(source='load.job_id', read_only=True)
     viewer_side = serializers.SerializerMethodField()
+    job_details = serializers.SerializerMethodField()
+
+    # null until either party submits them
+    def get_job_details(self, obj):
+        details = getattr(obj, 'job_details', None)
+        return JobDetailsSerializer(details).data if details else None
 
     # which side the requesting user is on, so the page can message the other party
     def get_viewer_side(self, obj):
@@ -231,6 +264,7 @@ class BookingSerializer(serializers.ModelSerializer):
             'id', 'booking_ref', 'job_id', 'confirmed_at',
             'agreed_price', 'load', 'shipper', 'carrier', 'viewer_side',
             'status', 'completed_by_shipper', 'completed_by_carrier', 'completed_at',
+            'job_details',
         )
 
 

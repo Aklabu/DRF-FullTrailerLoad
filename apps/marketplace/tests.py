@@ -212,6 +212,80 @@ class BookingMessagingTests(MarketplaceTestCase):
 
 
 # verified alone is not enough — Marketplace endpoints are Tier 2 only
+class JobDetailsTests(MarketplaceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.booking = Booking.objects.create(
+            load=self.load, bid=self.make_bid(), shipper=self.shipper, carrier=self.carrier, agreed_price=1,
+        )
+        self.url = f'/api/marketplace/bookings/{self.booking.id}/job-details/'
+
+    def details(self, **changes):
+        data = {
+            'pickup_address': '12 Oak St', 'pickup_city': 'Dhaka', 'pickup_state': 'DH', 'pickup_zip': '1207',
+            'pickup_date': '2027-01-01', 'pickup_time_from': '08:00', 'pickup_time_to': '10:00',
+            'pickup_contact_name': 'Rahim', 'pickup_contact_phone': '555-0100',
+            'delivery_address': '9 Lake Rd', 'delivery_city': 'Khulna', 'delivery_state': 'KH', 'delivery_zip': '9100',
+            'delivery_date': '2027-01-03', 'delivery_time_from': '09:00',
+            'cubic_feet': 500, 'item_count': 40, 'shipment_description': '3-bedroom home',
+            'special_instructions': 'Piano on the 2nd floor',
+        }
+        return {**data, **changes}
+
+    def test_mover_submits_details_and_the_carrier_sees_them(self):
+        res = self.shipper_api.put(self.url, self.details(), format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+
+        data = self.carrier_api.get(self.url).data['data']
+        self.assertEqual((data['pickup_address'], data['pickup_time_from']), ('12 Oak St', '08:00:00'))
+        self.assertIsNone(data['delivery_time_to'])
+        booking = self.carrier_api.get(f'/api/marketplace/bookings/{self.booking.id}/').data['data']
+        self.assertEqual(booking['job_details']['special_instructions'], 'Piano on the 2nd floor')
+        self.assertEqual(self.types_for(self.carrier), ['job_details'])
+
+    def test_resubmitting_updates_the_same_details(self):
+        self.shipper_api.put(self.url, self.details(), format='json')
+        res = self.shipper_api.put(self.url, self.details(pickup_address='14 Oak St'), format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.booking.__class__.objects.get().job_details.pickup_address, '14 Oak St')
+        notice = Notification.objects.get(recipient=self.carrier, is_read=False, title='Job details updated')
+        self.assertTrue(notice.meta['updated'])
+
+    def test_carrier_can_submit_and_the_mover_is_notified(self):
+        self.assertIsNone(self.shipper_api.get(self.url).data['data'])
+        res = self.carrier_api.put(self.url, self.details(), format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['data']['submitted_by_company'], 'carrier')
+        self.assertEqual(self.types_for(self.shipper), ['job_details'])
+        self.assertEqual(self.types_for(self.carrier), [])
+        # the mover can then correct them, and the carrier hears about it
+        self.shipper_api.put(self.url, self.details(pickup_zip='1209'), format='json')
+        self.assertEqual(self.shipper_api.get(self.url).data['data']['submitted_by_company'], 'shipper')
+        self.assertEqual(self.types_for(self.carrier), ['job_details'])
+
+    def test_only_parties_to_the_booking_can_submit_or_read(self):
+        self.assertEqual(self.rival_api.put(self.url, self.details(), format='json').status_code, 403)
+        self.assertEqual(self.rival_api.get(self.url).status_code, 403)
+
+    def test_schedule_must_make_sense(self):
+        cases = {
+            'delivery_date': {'delivery_date': '2026-12-31'},
+            'pickup_time_to': {'pickup_time_to': '07:00'},
+            'delivery_time_from': {'delivery_date': '2027-01-01', 'delivery_time_from': '07:30'},
+            'pickup_address': {'pickup_address': ''},
+        }
+        for field, change in cases.items():
+            with self.subTest(field=field):
+                res = self.shipper_api.put(self.url, self.details(**change), format='json')
+                self.assertEqual(res.status_code, 400)
+                self.assertIn(field, res.data['errors'])
+
+    def test_completed_job_details_are_locked(self):
+        self.booking.status = Booking.Status.COMPLETED
+        self.booking.save()
+        self.assertEqual(self.shipper_api.put(self.url, self.details(), format='json').status_code, 400)
+
+
 class MyLoadsListTests(MarketplaceTestCase):
     url = '/api/marketplace/my-loads/'
 

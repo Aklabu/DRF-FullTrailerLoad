@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 from utils.response import CustomResponse
 from apps.notifications import services as notification_service
 
-from .models import AuditLog, Bid, Booking, CapacityOffer, CapacityPosting, Load
+from .models import AuditLog, Bid, Booking, CapacityOffer, CapacityPosting, JobDetails, Load
 from .permissions import (
     IsBookingParty,
     IsCapacityOwner,
@@ -23,6 +23,7 @@ from .serializers import (
     CapacityPostingReadSerializer,
     CapacityPostingWriteSerializer,
     CounterBidSerializer,
+    JobDetailsSerializer,
     LoadCarrierDetailSerializer,
     LoadCarrierListSerializer,
     LoadDetailSerializer,
@@ -391,7 +392,7 @@ class BookingDetailView(APIView):
     def get(self, request, booking_id):
         try:
             booking = Booking.objects.select_related(
-                'load', 'shipper__company', 'carrier__company'
+                'load', 'shipper__company', 'carrier__company', 'job_details'
             ).get(id=booking_id)
         except Booking.DoesNotExist:
             return CustomResponse.error('Booking not found.', status_code=status.HTTP_404_NOT_FOUND)
@@ -405,6 +406,70 @@ class BookingDetailView(APIView):
         return CustomResponse.success(
             message='Booking retrieved.',
             data=BookingSerializer(booking, context={'request': request}).data,
+        )
+
+
+# either party on the booking submits or updates the full job details; the other party is notified
+class BookingJobDetailsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get_booking(self, request, booking_id):
+        booking = Booking.objects.select_related(
+            'load', 'shipper__company', 'carrier__company', 'job_details__submitted_by__company',
+        ).filter(id=booking_id).first()
+        if not booking:
+            return None, CustomResponse.error('Booking not found.', status_code=status.HTTP_404_NOT_FOUND)
+        if request.user not in (booking.shipper, booking.carrier):
+            return None, CustomResponse.error(
+                'You are not a party to this booking.', status_code=status.HTTP_403_FORBIDDEN,
+            )
+        return booking, None
+
+    def get(self, request, booking_id):
+        booking, error = self._get_booking(request, booking_id)
+        if error:
+            return error
+        details = getattr(booking, 'job_details', None)
+        return CustomResponse.success(
+            message='Job details retrieved.' if details else 'Job details have not been submitted yet.',
+            data=JobDetailsSerializer(details).data if details else None,
+        )
+
+    @transaction.atomic
+    def put(self, request, booking_id):
+        booking, error = self._get_booking(request, booking_id)
+        if error:
+            return error
+        if booking.status == Booking.Status.COMPLETED:
+            return CustomResponse.error('This job is completed, so its details can no longer be changed.')
+
+        existing = getattr(booking, 'job_details', None)
+        serializer = JobDetailsSerializer(existing, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        details = serializer.save(booking=booking, submitted_by=request.user)
+
+        updated = existing is not None
+        other_party = booking.carrier if request.user == booking.shipper else booking.shipper
+        _log(booking.load, request.user, f'Job details {"updated" if updated else "submitted"} for booking {booking.booking_ref}.')
+        notification_service.notify(
+            recipient=other_party,
+            notification_type='job_details',
+            actor=request.user,
+            target_kind='booking',
+            target_id=str(booking.id),
+            priority='high',
+            meta={
+                'job_id': booking.load.job_id,
+                'booking_id': str(booking.id),
+                'updated': updated,
+                'sender_name': request.user.company.name,
+            },
+        )
+
+        return CustomResponse.success(
+            message='Job details updated.' if updated else f'Job details sent to {other_party.company.name}.',
+            data=JobDetailsSerializer(details).data,
+            status_code=status.HTTP_200_OK if updated else status.HTTP_201_CREATED,
         )
 
 

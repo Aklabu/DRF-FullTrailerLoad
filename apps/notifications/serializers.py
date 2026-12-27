@@ -41,7 +41,7 @@ class NotificationPreferencesSerializer(serializers.ModelSerializer):
         model = NotificationPreferences
         fields = [
             'bid_placed', 'bid_countered', 'counter_accepted',
-            'bid_accepted', 'bid_rejected',
+            'bid_accepted', 'bid_rejected', 'job_details',
             'review_received', 'new_message', 'updated_at'
         ]
         read_only_fields = ['updated_at']
@@ -49,7 +49,7 @@ class NotificationPreferencesSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         valid_fields = {
             'bid_placed', 'bid_countered', 'counter_accepted',
-            'bid_accepted', 'bid_rejected',
+            'bid_accepted', 'bid_rejected', 'job_details',
             'review_received', 'new_message'
         }
         
