@@ -14,6 +14,7 @@ from .views import (
     RegisterView,
     ResendVerificationView,
     ResetPasswordView,
+    SessionView,
     VerificationStatusView,
     VerifyOtpView,
 )
@@ -32,6 +33,7 @@ urlpatterns = [
     path('me/documents/', DocumentListView.as_view(), name='accounts-me-documents'),
     path('me/documents/<uuid:doc_id>/', DocumentDetailView.as_view(), name='accounts-me-document-detail'),
     path('me/verification-status/', VerificationStatusView.as_view(), name='accounts-verification-status'),
+    path('me/session/', SessionView.as_view(), name='accounts-me-session'),
     path('me/onboarding-seen/', OnboardingSeenView.as_view(), name='accounts-onboarding-seen'),
     path('me/upgrade-request/', UpgradeRequestView.as_view(), name='accounts-upgrade-request'),
     # Password

@@ -6,16 +6,40 @@ from django.utils import timezone
 from rest_framework_simplejwt.tokens import AccessToken
 from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
 
+from apps.accounts.sessions import SESSION_CLAIM, is_current_session, session_group
 
+# close code the frontend reads as "signed in on another browser"
+SESSION_REPLACED_CLOSE_CODE = 4001
+
+
+# returns (user, session id) — no user when the token is invalid or its browser was signed out by a newer login
 async def _get_user_from_token(token_str):
     from django.contrib.auth import get_user_model
     User = get_user_model()
     try:
         token = AccessToken(token_str)
         user_id = token['user_id']
-        return await database_sync_to_async(User.objects.get)(id=user_id, is_active=True)
+        user = await database_sync_to_async(User.objects.get)(id=user_id, is_active=True)
     except (TokenError, InvalidToken, User.DoesNotExist, KeyError):
-        return None
+        return None, None
+    if not is_current_session(user, token):
+        return None, None
+    return user, token.get(SESSION_CLAIM)
+
+
+# keeps a socket tied to its login session; a newer login in another browser closes it
+class SingleSessionMixin:
+
+    async def join_session_group(self):
+        await self.channel_layer.group_add(session_group(self.user.id), self.channel_name)
+
+    async def leave_session_group(self):
+        if getattr(self, 'user', None):
+            await self.channel_layer.group_discard(session_group(self.user.id), self.channel_name)
+
+    async def session_replaced(self, event):
+        if event['session_id'] != self.session_id:
+            await self.close(code=SESSION_REPLACED_CLOSE_CODE)
 
 
 # re-read from the database because an account can be disabled while connected
@@ -34,7 +58,7 @@ def _can_message(user):
 
 
 # handles real-time direct messages for a single conversation channel
-class DirectMessageConsumer(AsyncWebsocketConsumer):
+class DirectMessageConsumer(SingleSessionMixin, AsyncWebsocketConsumer):
 
     async def connect(self):
         self.conversation_id = self.scope['url_route']['kwargs']['conversation_id']
@@ -42,7 +66,7 @@ class DirectMessageConsumer(AsyncWebsocketConsumer):
 
         # authenticate via JWT token passed as query param
         token_str = self.scope['query_string'].decode().replace('token=', '').split('&')[0]
-        self.user = await _get_user_from_token(token_str)
+        self.user, self.session_id = await _get_user_from_token(token_str)
 
         # private messaging is a paid feature (verified Bulletin Plus / Marketplace)
         if not self.user or not await _can_message(self.user) or not await self._is_participant():
@@ -50,10 +74,12 @@ class DirectMessageConsumer(AsyncWebsocketConsumer):
             return
 
         await self.channel_layer.group_add(self.group_name, self.channel_name)
+        await self.join_session_group()
         await self.accept()
 
     async def disconnect(self, close_code):
         await self.channel_layer.group_discard(self.group_name, self.channel_name)
+        await self.leave_session_group()
 
     async def receive(self, text_data=None, bytes_data=None):
         if not text_data:
@@ -141,24 +167,26 @@ class DirectMessageConsumer(AsyncWebsocketConsumer):
 
 
 # handles real-time broadcast for the shared community chat room
-class CommunityConsumer(AsyncWebsocketConsumer):
+class CommunityConsumer(SingleSessionMixin, AsyncWebsocketConsumer):
 
     GROUP_NAME = 'community_chat'
 
     async def connect(self):
         # authenticate via JWT token passed as query param
         token_str = self.scope['query_string'].decode().replace('token=', '').split('&')[0]
-        self.user = await _get_user_from_token(token_str)
+        self.user, self.session_id = await _get_user_from_token(token_str)
 
         if not self.user:
             await self.close()
             return
 
         await self.channel_layer.group_add(self.GROUP_NAME, self.channel_name)
+        await self.join_session_group()
         await self.accept()
 
     async def disconnect(self, close_code):
         await self.channel_layer.group_discard(self.GROUP_NAME, self.channel_name)
+        await self.leave_session_group()
 
     async def receive(self, text_data=None, bytes_data=None):
         if not text_data:

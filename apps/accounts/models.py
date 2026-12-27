@@ -120,6 +120,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=False)  # activated after email OTP verification
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(auto_now_add=True)
+    # Changes on every login; tokens carrying an older id are rejected, so only one browser stays signed in
+    active_session_id = models.UUIDField(null=True, blank=True, editable=False)
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = []

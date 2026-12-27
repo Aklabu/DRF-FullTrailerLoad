@@ -8,11 +8,13 @@ from django.utils import timezone
 
 from rest_framework import serializers
 from rest_framework.exceptions import Throttled
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Company, ComplianceDocument, DotMcInfo, OtpCode
 from .notifications import send_welcome_email, send_otp_email, send_email_verification_otp, send_login_2fa_otp
 from .otp import issue_otp
+from .sessions import SESSION_CLAIM, is_current_session, session_replaced_error, start_session
 
 User = get_user_model()
 
@@ -35,6 +37,8 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             token['has_seen_onboarding'] = company.has_seen_onboarding
         token['user_id'] = str(user.id)
         token['email'] = user.email
+        # a new login signs every other browser out
+        token[SESSION_CLAIM] = start_session(user)
         return token
 
     def validate(self, attrs):
@@ -51,6 +55,16 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         data['user_id'] = str(self.user.id)
         data['email'] = self.user.email
         return data
+
+
+# Refuses refresh tokens from a browser that another login has replaced
+class SingleSessionTokenRefreshSerializer(TokenRefreshSerializer):
+    def validate(self, attrs):
+        refresh = RefreshToken(attrs['refresh'])
+        user = User.objects.filter(pk=refresh.get('user_id')).first()
+        if user and not is_current_session(user, refresh):
+            raise session_replaced_error()
+        return super().validate(attrs)
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -412,8 +426,9 @@ class VerifyOtpSerializer(serializers.Serializer):
             }
 
         if purpose == OtpCode.Purpose.LOGIN_2FA:
-            from rest_framework_simplejwt.tokens import RefreshToken
             refresh = RefreshToken.for_user(user)
+            # a new login signs every other browser out
+            refresh[SESSION_CLAIM] = start_session(user)
             company = getattr(user, 'company', None)
             if company:
                 refresh['role'] = company.role

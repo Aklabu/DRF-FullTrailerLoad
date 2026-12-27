@@ -426,3 +426,75 @@ class UpgradeRequestTests(TestCase):
         with patch('apps.services.notifications.send_mail', side_effect=OSError('smtp down')):
             res = self.request('full_marketplace')
         self.assertEqual(res.status_code, 503)
+
+
+# One browser per account: each login replaces the previous one, whose tokens then stop working
+@override_settings(
+    CACHES=LOCMEM,
+    PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'],
+    CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}},
+)
+class SingleSessionTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        company = Company.objects.create(
+            name='Acme', email='s@example.com', phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='shipper',
+            tier='bulletin_board', verification_status='verified',
+        )
+        self.user = User.objects.create_user(email=company.email, password=PASSWORD, company=company, is_active=True)
+
+    def login(self):
+        code = issue_otp(self.user, 'login_2fa')
+        res = self.client.post('/api/accounts/otp/verify/', {
+            'email': self.user.email, 'otp_code': code, 'purpose': 'login_2fa',
+        }, format='json')
+        self.assertEqual(res.status_code, 200)
+        return res.data['data']
+
+    def check(self, access):
+        return APIClient().get('/api/accounts/me/session/', HTTP_AUTHORIZATION=f'Bearer {access}')
+
+    def refresh(self, refresh):
+        return APIClient().post('/api/accounts/token/refresh/', {'refresh': refresh}, format='json')
+
+    def test_new_login_signs_out_the_previous_browser(self):
+        first = self.login()
+        self.assertEqual(self.check(first['access']).status_code, 200)
+
+        second = self.login()
+        res = self.check(first['access'])
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.data['errors']['code'], 'session_replaced')
+        self.assertIn('another browser', res.data['message'])
+        self.assertEqual(self.check(second['access']).status_code, 200)
+
+    def test_replaced_browser_cannot_refresh_but_current_one_can(self):
+        first = self.login()
+        second = self.login()
+
+        res = self.refresh(first['refresh'])
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.data['errors']['code'], 'session_replaced')
+
+        # rotated tokens keep the session, so the current browser stays signed in
+        rotated = self.refresh(second['refresh']).data
+        self.assertEqual(self.check(rotated['access']).status_code, 200)
+        self.assertEqual(self.refresh(rotated['refresh']).status_code, 200)
+
+    def test_logout_ends_the_session_on_the_server(self):
+        tokens = self.login()
+        res = APIClient().post(
+            '/api/accounts/logout/', {'refresh': tokens['refresh']},
+            format='json', HTTP_AUTHORIZATION=f'Bearer {tokens["access"]}',
+        )
+        self.assertEqual(res.status_code, 204)
+        self.assertEqual(self.check(tokens['access']).status_code, 401)
+
+    def test_tokens_from_before_this_feature_work_until_the_next_login(self):
+        from rest_framework_simplejwt.tokens import AccessToken
+        legacy = str(AccessToken.for_user(self.user))
+        self.assertEqual(self.check(legacy).status_code, 200)
+        self.login()
+        self.assertEqual(self.check(legacy).status_code, 401)

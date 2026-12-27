@@ -164,6 +164,24 @@ class SocketAccessTests(MessagingTestCase):
         self.assertFalse(await sync_to_async(Message.objects.exists)())
         self.assertFalse(await sync_to_async(CommunityMessage.objects.exists)())
 
+    # a login on another browser closes this browser's open sockets and blocks reconnecting
+    async def test_new_login_closes_sockets_of_the_previous_browser(self):
+        from apps.accounts.sessions import SESSION_CLAIM, start_session
+        for path in self.paths:
+            token = AccessToken.for_user(self.shipper)
+            token[SESSION_CLAIM] = await sync_to_async(start_session)(self.shipper)
+            socket = WebsocketCommunicator(application, f'{path}?token={token}', headers=[(b'origin', b'http://localhost')])
+            connected, _ = await socket.connect()
+            self.assertTrue(connected)
+
+            await sync_to_async(start_session)(self.shipper)
+            closed = await socket.receive_output()
+            self.assertEqual((closed['type'], closed['code']), ('websocket.close', 4001))
+
+            again = WebsocketCommunicator(application, f'{path}?token={token}', headers=[(b'origin', b'http://localhost')])
+            connected, _ = await again.connect()
+            self.assertFalse(connected)
+
 
 # Private messaging is Bulletin Plus / Marketplace, verified by an admin. Community chat stays free.
 class PrivateMessagingTierTests(TestCase):

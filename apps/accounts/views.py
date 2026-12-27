@@ -19,6 +19,7 @@ from .serializers import (
     VerificationStatusSerializer,
     VerifyOtpSerializer,
 )
+from .sessions import end_session
 from .throttles import AuthIPThrottle, LoginEmailThrottle
 
 
@@ -127,6 +128,14 @@ class MeView(APIView):
             message='Profile updated.',
             data=CompanyMeSerializer(company).data,
         )
+
+
+# Cheap check the frontend polls — a 401 session_replaced means another browser has logged in
+class SessionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return CustomResponse.success(message='Session active.', data={'active': True})
 
 
 class VerificationStatusView(APIView):
@@ -319,6 +328,7 @@ class LogoutView(APIView):
                 'Invalid or expired token.',
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
+        end_session(request.user)
         return CustomResponse.success(
             message='Logged out successfully.',
             status_code=status.HTTP_204_NO_CONTENT,
