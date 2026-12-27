@@ -149,6 +149,45 @@ class ReferenceTests(MarketplaceTestCase):
         )
 
 
+# Booking page "Message" button: each party messages the other, in a conversation tied to the booked load
+class BookingMessagingTests(MarketplaceTestCase):
+    def setUp(self):
+        super().setUp()
+        self.booking = Booking.objects.create(
+            load=self.load, bid=self.make_bid(), shipper=self.shipper, carrier=self.carrier, agreed_price=1,
+        )
+
+    def detail(self, api):
+        res = api.get(f'/api/marketplace/bookings/{self.booking.id}/')
+        self.assertEqual(res.status_code, 200)
+        return res.data['data']
+
+    def test_booking_tells_each_party_which_side_they_are_on(self):
+        for api, side, other in ((self.shipper_api, 'shipper', 'carrier'), (self.carrier_api, 'carrier', 'shipper')):
+            with self.subTest(side=side):
+                data = self.detail(api)
+                self.assertEqual(data['viewer_side'], side)
+                self.assertEqual(data['load']['id'], str(self.load.id))
+                self.assertEqual(data[other]['role'], other)
+
+    def test_parties_message_each_other_in_one_conversation_for_the_booking(self):
+        from apps.messaging.models import Conversation
+        for api, me in ((self.carrier_api, 'carrier'), (self.shipper_api, 'shipper')):
+            data = self.detail(api)
+            other = data['shipper' if me == 'carrier' else 'carrier']
+            res = api.post('/api/messages/send/', {
+                'recipient_id': other['id'], 'load_id': data['load']['id'], 'body': f'hi from {me}',
+            }, format='multipart')
+            self.assertEqual(res.status_code, 201, res.data)
+
+        conv = Conversation.objects.get()
+        self.assertEqual(conv.load, self.load)
+        self.assertEqual({conv.participant_a, conv.participant_b}, {self.shipper, self.carrier})
+        self.assertEqual(conv.messages.count(), 2)
+        inbox = self.carrier_api.get('/api/messages/').data['data']
+        self.assertIn(self.load.job_id, str(inbox))
+
+
 # verified alone is not enough — Marketplace endpoints are Tier 2 only
 class MarketplaceTierPermissionTests(TestCase):
     def check(self, perm, role, tier, status='verified'):

@@ -385,7 +385,7 @@ class BookingDetailView(APIView):
 
         return CustomResponse.success(
             message='Booking retrieved.',
-            data=BookingSerializer(booking).data,
+            data=BookingSerializer(booking, context={'request': request}).data,
         )
 
 

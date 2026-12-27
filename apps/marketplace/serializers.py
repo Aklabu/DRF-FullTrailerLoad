@@ -192,6 +192,8 @@ class LoadCarrierDetailSerializer(serializers.ModelSerializer):
 class BookingPartySerializer(serializers.Serializer):
     id = serializers.UUIDField(source='company.id', read_only=True)
     company_name = serializers.CharField(source='company.name', read_only=True)
+    # shipper | broker | carrier — the shipper side may be a household goods broker
+    role = serializers.CharField(source='company.role', read_only=True)
     email = serializers.EmailField(read_only=True)
     phone = serializers.CharField(source='company.phone', read_only=True)
 
@@ -201,7 +203,7 @@ class BookingLoadSerializer(serializers.ModelSerializer):
     class Meta:
         model = Load
         fields = (
-            'origin', 'destination', 'pickup_date', 'delivery_date',
+            'id', 'origin', 'destination', 'pickup_date', 'delivery_date',
             'cubic_feet', 'equipment_type',
         )
 
@@ -212,12 +214,22 @@ class BookingSerializer(serializers.ModelSerializer):
     shipper = BookingPartySerializer(read_only=True)
     carrier = BookingPartySerializer(read_only=True)
     job_id = serializers.CharField(source='load.job_id', read_only=True)
+    viewer_side = serializers.SerializerMethodField()
+
+    # which side the requesting user is on, so the page can message the other party
+    def get_viewer_side(self, obj):
+        request = self.context.get('request')
+        if request and request.user == obj.carrier:
+            return 'carrier'
+        if request and request.user == obj.shipper:
+            return 'shipper'
+        return None
 
     class Meta:
         model = Booking
         fields = (
             'id', 'booking_ref', 'job_id', 'confirmed_at',
-            'agreed_price', 'load', 'shipper', 'carrier',
+            'agreed_price', 'load', 'shipper', 'carrier', 'viewer_side',
             'status', 'completed_by_shipper', 'completed_by_carrier', 'completed_at',
         )
 
