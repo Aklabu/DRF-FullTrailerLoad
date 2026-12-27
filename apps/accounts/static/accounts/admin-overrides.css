@@ -21,6 +21,24 @@ html.dark select option:checked {
   color: #ffffff;
 }
 
+/* Company Payment dropdown: green once paid, orange while a paid plan awaits payment */
+select[name$="payment_completed"]:has(option[value="True"]:checked) {
+  color: #15803d;
+  font-weight: 600;
+}
+
+html.dark select[name$="payment_completed"]:has(option[value="True"]:checked) {
+  color: #4ade80;
+}
+
+select[name$="payment_completed"]:not(:disabled):has(option[value="False"]:checked) {
+  color: #c2410c;
+}
+
+html.dark select[name$="payment_completed"]:not(:disabled):has(option[value="False"]:checked) {
+  color: #fb923c;
+}
+
 /* Light theme: keep options dark-on-white even inside coloured bars */
 html:not(.dark) select option,
 html:not(.dark) select optgroup {

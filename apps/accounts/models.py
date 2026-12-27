@@ -47,6 +47,9 @@ class Company(models.Model):
     info_requested = models.TextField(blank=True)
     submitted_at = models.DateTimeField(null=True, blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    # Paid plans are paid off-platform; an admin records it here once the payment clears
+    payment_completed = models.BooleanField(default=False, verbose_name='Payment')
+    payment_completed_at = models.DateTimeField(null=True, blank=True)
     has_seen_onboarding = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

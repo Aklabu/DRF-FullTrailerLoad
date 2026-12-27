@@ -214,6 +214,7 @@ class CompanyAdminListTests(TestCase):
             'form-0-id': str(self.company.pk),
             'form-0-tier': 'full_marketplace',
             'form-0-verification_status': 'verified',
+            'form-0-payment_completed': 'False',
             '_save': 'Save',
         })
         self.assertEqual(res.status_code, 302)
@@ -222,6 +223,66 @@ class CompanyAdminListTests(TestCase):
         self.assertEqual(self.company.verification_status, 'verified')
         self.assertIsNotNone(self.company.reviewed_at)
         self.assertEqual(len(mail.outbox), 1)
+        # verifying a paid plan records the payment too
+        self.assertTrue(self.company.payment_completed)
+        self.assertIsNotNone(self.company.payment_completed_at)
+
+    def make_free_company(self):
+        return Company.objects.create(
+            name='Free Co', email='free@example.com', phone='1', address_line1='x',
+            city='c', state='s', zip_code='1', role='carrier',
+            tier='bulletin_board', verification_status='verified',
+        )
+
+    def test_payment_column_is_a_dropdown_in_place_of_reviewed_at(self):
+        self.make_free_company()
+        html = self.client.get('/admin/accounts/company/').content.decode()
+        self.assertNotIn('column-reviewed_at', html)
+        self.assertIn('name="form-0-payment_completed"', html)
+        self.assertIn('name="form-1-payment_completed"', html)
+        self.assertIn('✓ Payment completed', html)
+        self.assertIn('Awaiting payment', html)
+        self.assertIn('Not required', html)  # Free row is locked
+
+    def test_payment_dropdown_saves_and_dates_the_payment(self):
+        res = self.client.post('/admin/accounts/company/', {
+            'form-TOTAL_FORMS': '1', 'form-INITIAL_FORMS': '1',
+            'form-0-id': str(self.company.pk),
+            'form-0-tier': 'bulletin_plus',
+            'form-0-verification_status': 'pending',
+            'form-0-payment_completed': 'True',
+            '_save': 'Save',
+        })
+        self.assertEqual(res.status_code, 302)
+        self.company.refresh_from_db()
+        self.assertTrue(self.company.payment_completed)
+        self.assertIsNotNone(self.company.payment_completed_at)
+        self.assertEqual(self.company.verification_status, 'pending')
+
+        self.client.post('/admin/accounts/company/', {
+            'form-TOTAL_FORMS': '1', 'form-INITIAL_FORMS': '1',
+            'form-0-id': str(self.company.pk),
+            'form-0-tier': 'bulletin_plus',
+            'form-0-verification_status': 'pending',
+            'form-0-payment_completed': 'False',
+            '_save': 'Save',
+        })
+        self.company.refresh_from_db()
+        self.assertFalse(self.company.payment_completed)
+        self.assertIsNone(self.company.payment_completed_at)
+
+    def test_mark_payment_completed_action_skips_free_plans(self):
+        free = self.make_free_company()
+        res = self.client.post('/admin/accounts/company/', {
+            'action': 'mark_payment_completed',
+            '_selected_action': [str(self.company.pk), str(free.pk)],
+        })
+        self.assertEqual(res.status_code, 302)
+        self.company.refresh_from_db()
+        free.refresh_from_db()
+        self.assertTrue(self.company.payment_completed)
+        self.assertIsNotNone(self.company.payment_completed_at)
+        self.assertFalse(free.payment_completed)
 
 
 # Paid plans only unlock once an admin verifies the account (after payment); until then it's Free access.
