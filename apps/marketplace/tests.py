@@ -76,6 +76,29 @@ class BidStateTests(MarketplaceTestCase):
         res = self.carrier_api.post(f'/api/marketplace/loads/{self.load.id}/bids/mine/accept-counter/')
         self.assertEqual(res.status_code, 400)
 
+    def test_all_tab_lists_every_bid_newest_first(self):
+        statuses = ['pending', 'accepted', 'rejected', 'withdrawn']
+        bids = []
+        for hours_ago, status in enumerate(statuses):
+            bid = self.make_bid(status=status, load=self.make_load(status='bidding'))
+            Bid.objects.filter(id=bid.id).update(placed_at=timezone.now() - timedelta(hours=hours_ago))
+            bids.append(bid)
+        data = self.carrier_api.get('/api/marketplace/carrier/my-bids/', {'tab': 'all'}).data['data']
+        self.assertEqual([b['id'] for b in data['bids']], [str(b.id) for b in bids])
+        self.assertEqual(data['counts'], {'all': 4, 'active': 1, 'won': 1, 'lost': 1, 'withdrawn': 1})
+
+    def test_my_bids_are_paged_ten_at_a_time(self):
+        for _ in range(12):
+            self.make_bid(load=self.make_load(status='bidding'))
+        url = '/api/marketplace/carrier/my-bids/'
+        first = self.carrier_api.get(url, {'tab': 'all'}).data['data']
+        second = self.carrier_api.get(url, {'tab': 'all', 'page': 2}).data['data']
+        self.assertEqual((len(first['bids']), len(second['bids'])), (10, 2))
+        self.assertEqual((first['total_pages'], first['count'], first['counts']['all']), (2, 12, 12))
+        self.assertFalse({b['id'] for b in first['bids']} & {b['id'] for b in second['bids']})
+        # past the end falls back to the last page
+        self.assertEqual(self.carrier_api.get(url, {'tab': 'all', 'page': 9}).data['data']['page'], 2)
+
     def test_latest_bid_returned_after_rebid(self):
         old = self.make_bid(status='withdrawn')
         Bid.objects.filter(id=old.id).update(placed_at=timezone.now() - timedelta(hours=1))
@@ -189,6 +212,30 @@ class BookingMessagingTests(MarketplaceTestCase):
 
 
 # verified alone is not enough — Marketplace endpoints are Tier 2 only
+class MyLoadsListTests(MarketplaceTestCase):
+    url = '/api/marketplace/my-loads/'
+
+    def test_my_loads_are_paged_ten_at_a_time(self):
+        for _ in range(11):
+            self.make_load(status='open')
+        first = self.shipper_api.get(self.url).data['data']
+        second = self.shipper_api.get(self.url, {'page': 2}).data['data']
+        # 11 new loads plus the one from setUp
+        self.assertEqual((len(first['loads']), len(second['loads'])), (10, 2))
+        self.assertEqual((first['total_pages'], first['count']), (2, 12))
+        self.assertFalse({l['id'] for l in first['loads']} & {l['id'] for l in second['loads']})
+        self.assertEqual(self.shipper_api.get(self.url, {'page': 9}).data['data']['page'], 2)
+
+    def test_tab_counts_cover_every_status_whatever_tab_is_open(self):
+        self.make_load(status='open')
+        self.make_load(status='expired')
+        data = self.shipper_api.get(self.url, {'status': 'expired'}).data['data']
+        self.assertEqual(len(data['loads']), 1)
+        self.assertEqual(data['counts'], {
+            'all': 3, 'open': 1, 'bidding': 1, 'booked': 0, 'completed': 0, 'expired': 1,
+        })
+
+
 class MarketplaceTierPermissionTests(TestCase):
     def check(self, perm, role, tier, status='verified'):
         from types import SimpleNamespace

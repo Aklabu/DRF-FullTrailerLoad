@@ -1,5 +1,5 @@
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -118,11 +118,30 @@ class MyLoadListView(APIView):
             'completed': all_loads.filter(status=Load.Status.COMPLETED).count(),
         }
 
+        # loads per status tab, counted across all the poster's loads
+        per_status = dict(all_loads.order_by().values_list('status').annotate(n=Count('id')))
+        counts = {'all': stats['total'], **{s: per_status.get(s, 0) for s in Load.Status.values}}
+
+        # 10 per page; a page past the end falls back to the last page
+        page_size = 10
+        total = qs.count()
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        try:
+            page = min(max(1, int(request.query_params.get('page', 1))), total_pages)
+        except (ValueError, TypeError):
+            page = 1
+        start = (page - 1) * page_size
+
         return CustomResponse.success(
             message='Loads retrieved.',
             data={
                 'stats': stats,
-                'loads': MyLoadListSerializer(qs, many=True).data,
+                'counts': counts,
+                'count': total,
+                'page': page,
+                'page_size': page_size,
+                'total_pages': total_pages,
+                'loads': MyLoadListSerializer(qs[start:start + page_size], many=True).data,
             },
         )
 
@@ -700,6 +719,7 @@ class MyBidsView(APIView):
     permission_classes = [IsAuthenticated, IsVerifiedCarrier]
 
     TAB_STATUSES = {
+        'all': list(Bid.Status),
         'active': [Bid.Status.PENDING, Bid.Status.COUNTERED],
         'won': [Bid.Status.ACCEPTED],
         'lost': [Bid.Status.REJECTED],
@@ -715,6 +735,16 @@ class MyBidsView(APIView):
             status__in=statuses,
         ).select_related('load')
 
+        # 10 per page; a page past the end (e.g. after a withdraw empties it) falls back to the last page
+        page_size = 10
+        total = bids.count()
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        try:
+            page = min(max(1, int(request.query_params.get('page', 1))), total_pages)
+        except (ValueError, TypeError):
+            page = 1
+        start = (page - 1) * page_size
+
         counts = {
             tab_name: Bid.objects.filter(
                 carrier=request.user,
@@ -727,7 +757,11 @@ class MyBidsView(APIView):
             message='Bids retrieved.',
             data={
                 'counts': counts,
-                'bids': MyBidItemSerializer(bids, many=True).data,
+                'count': total,
+                'page': page,
+                'page_size': page_size,
+                'total_pages': total_pages,
+                'bids': MyBidItemSerializer(bids[start:start + page_size], many=True).data,
             },
         )
 

@@ -1,12 +1,14 @@
 import json
 import shutil
 import tempfile
+from datetime import timedelta
 from unittest.mock import patch
 
 from asgiref.sync import sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
@@ -80,6 +82,9 @@ class SendMessageTests(MessagingTestCase):
         conv_id = self.send(recipient_id=to, load_id=older.id, body='a').data['data']['conversation_id']
         self.send(recipient_id=to, body='b')
         self.send(recipient_id=to, load_id=newer.id, body='c')
+        # back-to-back sends can share a timestamp, so space them out to fix the order
+        for minutes, body in enumerate(['c', 'b', 'a']):
+            Message.objects.filter(body=body).update(sent_at=timezone.now() - timedelta(minutes=minutes))
 
         data = self.carrier_api.get(f'/api/messages/{conv_id}/').data['data']
         self.assertEqual([m['job_id'] for m in data['messages']], [older.job_id, None, newer.job_id])
