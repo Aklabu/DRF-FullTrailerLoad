@@ -8,6 +8,8 @@ from rest_framework_simplejwt.exceptions import TokenError, InvalidToken
 
 from apps.accounts.sessions import SESSION_CLAIM, is_current_session, session_group
 
+from .serializers import message_job_fields
+
 # close code the frontend reads as "signed in on another browser"
 SESSION_REPLACED_CLOSE_CODE = 4001
 
@@ -163,6 +165,8 @@ class DirectMessageConsumer(SingleSessionMixin, AsyncWebsocketConsumer):
             'attachments': [],
             'sent_at': message.sent_at.isoformat(),
             'status': 'sent',
+            # socket-sent messages carry no job; REST sends tag one
+            **message_job_fields(message),
         }
 
 

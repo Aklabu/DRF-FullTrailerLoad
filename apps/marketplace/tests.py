@@ -181,9 +181,9 @@ class BookingMessagingTests(MarketplaceTestCase):
             self.assertEqual(res.status_code, 201, res.data)
 
         conv = Conversation.objects.get()
-        self.assertEqual(conv.load, self.load)
         self.assertEqual({conv.participant_a, conv.participant_b}, {self.shipper, self.carrier})
-        self.assertEqual(conv.messages.count(), 2)
+        # both messages are tagged with the booked job
+        self.assertEqual([m.load for m in conv.messages.all()], [self.load, self.load])
         inbox = self.carrier_api.get('/api/messages/').data['data']
         self.assertIn(self.load.job_id, str(inbox))
 

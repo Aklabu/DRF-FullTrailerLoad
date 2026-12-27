@@ -1,4 +1,7 @@
+from django.db.models import Max
 from rest_framework import serializers
+
+from apps.marketplace.models import Load
 
 from .models import (
     CommunityMessage,
@@ -24,6 +27,16 @@ class MessageAttachmentSerializer(serializers.ModelSerializer):
         fields = ('id', 'name', 'url', 'size')
 
 
+# job tag shown at the top of each message — shared by the REST serializer and the live broadcasts
+def message_job_fields(message):
+    return {
+        'job_id': message.load.job_id if message.load_id else None,
+        'load_id': str(message.load_id) if message.load_id else None,
+        'capacity_id': str(message.capacity_posting_id) if message.capacity_posting_id else None,
+        'board_post_id': str(message.board_post_id) if message.board_post_id else None,
+    }
+
+
 # full message object used in conversation thread and WS broadcast payloads
 class MessageSerializer(serializers.ModelSerializer):
     sender_id = serializers.UUIDField(source='sender.id', read_only=True)
@@ -34,6 +47,9 @@ class MessageSerializer(serializers.ModelSerializer):
         model = Message
         fields = ('id', 'sender_id', 'sender_name', 'body', 'attachments', 'sent_at', 'status')
 
+    def to_representation(self, obj):
+        return {**super().to_representation(obj), **message_job_fields(obj)}
+
 
 # counterparty summary shown in the inbox list and conversation header
 class CounterpartySerializer(serializers.Serializer):
@@ -43,11 +59,10 @@ class CounterpartySerializer(serializers.Serializer):
     verification_status = serializers.CharField(source='company.verification_status', read_only=True)
 
 
-# inbox card — one entry per conversation with unread count and last message preview
+# inbox card — one entry per counterparty with the jobs discussed, unread count and last message preview
 class ConversationInboxSerializer(serializers.ModelSerializer):
     counterparty = serializers.SerializerMethodField()
-    job_id = serializers.SerializerMethodField()
-    job_status = serializers.SerializerMethodField()
+    jobs = serializers.SerializerMethodField()
     last_message = serializers.SerializerMethodField()
     unread_count = serializers.SerializerMethodField()
 
@@ -56,11 +71,13 @@ class ConversationInboxSerializer(serializers.ModelSerializer):
         other = obj.other_participant(user)
         return CounterpartySerializer(other, context=self.context).data
 
-    def get_job_id(self, obj):
-        return obj.load.job_id if obj.load else None
-
-    def get_job_status(self, obj):
-        return obj.load.status if obj.load else None
+    # distinct jobs in this conversation, most recently discussed first (reads the prefetched messages)
+    def get_jobs(self, obj):
+        jobs = {}
+        for m in sorted(obj.messages.all(), key=lambda m: m.sent_at, reverse=True):
+            if m.load_id and m.load_id not in jobs:
+                jobs[m.load_id] = {'job_id': m.load.job_id, 'status': m.load.status}
+        return list(jobs.values())
 
     def get_last_message(self, obj):
         last = obj.messages.order_by('-sent_at').first()
@@ -80,7 +97,7 @@ class ConversationInboxSerializer(serializers.ModelSerializer):
     class Meta:
         model = Conversation
         fields = (
-            'id', 'counterparty', 'job_id', 'job_status',
+            'id', 'counterparty', 'jobs',
             'last_message', 'last_message_at', 'unread_count',
         )
 
@@ -97,13 +114,17 @@ class ConversationJobSerializer(serializers.Serializer):
 
 # full conversation detail for the thread view
 class ConversationDetailSerializer(serializers.ModelSerializer):
-    job = serializers.SerializerMethodField()
+    jobs = serializers.SerializerMethodField()
     counterparty = serializers.SerializerMethodField()
 
-    def get_job(self, obj):
-        if not obj.load:
-            return None
-        return ConversationJobSerializer(obj.load).data
+    # every job discussed in this conversation, most recent first — feeds the reply box's job picker
+    def get_jobs(self, obj):
+        loads = (
+            Load.objects.filter(messages__conversation=obj)
+            .annotate(last_message_at=Max('messages__sent_at'))
+            .order_by('-last_message_at')
+        )
+        return ConversationJobSerializer(loads, many=True).data
 
     def get_counterparty(self, obj):
         user = self.context['request'].user
@@ -112,7 +133,7 @@ class ConversationDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Conversation
-        fields = ('id', 'job', 'counterparty')
+        fields = ('id', 'jobs', 'counterparty')
 
 
 # validates incoming direct message — supports new and existing conversations

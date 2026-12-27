@@ -1,7 +1,7 @@
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
@@ -30,6 +30,7 @@ from .serializers import (
     MessageSerializer,
     SendCommunityMessageSerializer,
     SendMessageSerializer,
+    message_job_fields,
 )
 
 
@@ -47,16 +48,19 @@ class InboxView(APIView):
         ).select_related(
             'participant_a__company',
             'participant_b__company',
-            'load',
-        ).prefetch_related('messages', 'read_receipts')
+        ).prefetch_related(
+            Prefetch('messages', queryset=Message.objects.select_related('load')),
+            'read_receipts',
+        )
 
+        # a job id matches any conversation where that job was discussed
         q = request.query_params.get('q', '').strip()
         if q:
             qs = qs.filter(
-                Q(load__job_id__icontains=q) |
+                Q(messages__load__job_id__icontains=q) |
                 Q(participant_a__company__name__icontains=q) |
                 Q(participant_b__company__name__icontains=q)
-            )
+            ).distinct()
 
         serializer = ConversationInboxSerializer(
             qs, many=True, context={'request': request}
@@ -83,7 +87,6 @@ class ConversationThreadView(APIView):
             conv = Conversation.objects.select_related(
                 'participant_a__company',
                 'participant_b__company',
-                'load',
             ).get(id=conversation_id)
         except Conversation.DoesNotExist:
             return CustomResponse.error('Conversation not found.', status_code=status.HTTP_404_NOT_FOUND)
@@ -91,7 +94,7 @@ class ConversationThreadView(APIView):
         if conv.participant_a != request.user and conv.participant_b != request.user:
             return CustomResponse.error('You are not a participant.', status_code=status.HTTP_403_FORBIDDEN)
 
-        messages_qs = conv.messages.select_related('sender__company').prefetch_related('attachments')
+        messages_qs = conv.messages.select_related('sender__company', 'load').prefetch_related('attachments')
 
         # cursor — load messages older than the given message id
         before = request.query_params.get('before')
@@ -126,11 +129,13 @@ class SendMessageView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
+        job = self._message_job(data)
         conv = self._get_or_create_conversation(request.user, data)
         message = Message.objects.create(
             conversation=conv,
             sender=request.user,
             body=data.get('body', ''),
+            **job,
         )
 
         for f in data.get('attachments', []):
@@ -195,30 +200,23 @@ class SendMessageView(APIView):
         if recipient == sender:
             raise ValidationError({'detail': 'You cannot message your own company.'})
 
-        # normalise participant order to avoid duplicate conversations from both directions
+        # one conversation per pair, whatever the job — participants stored in id order
         a, b = (sender, recipient) if sender.id < recipient.id else (recipient, sender)
+        return Conversation.objects.get_or_create(participant_a=a, participant_b=b)[0]
 
-        load_id = data.get('load_id')
-        capacity_id = data.get('capacity_id')
-        board_post_id = data.get('board_post_id')
-
-        pair = {'participant_a': a, 'participant_b': b}
-        if load_id:
-            if not Load.objects.filter(id=load_id).exists():
+    # the job (or truck posting / board post) this message is about — tagged on the message itself
+    def _message_job(self, data):
+        if data.get('load_id'):
+            if not Load.objects.filter(id=data['load_id']).exists():
                 raise ValidationError({'detail': 'Load not found.'})
-            return Conversation.objects.get_or_create(**pair, load_id=load_id)[0]
-
-        if capacity_id:
-            if not CapacityPosting.objects.filter(id=capacity_id).exists():
+            return {'load_id': data['load_id']}
+        if data.get('capacity_id'):
+            if not CapacityPosting.objects.filter(id=data['capacity_id']).exists():
                 raise ValidationError({'detail': 'Truck posting not found.'})
-            return Conversation.objects.get_or_create(**pair, capacity_posting_id=capacity_id)[0]
-
-        # board and general chats have no unique constraint, so reuse the oldest match
-        # board_post_id is None for a general chat, which keeps it apart from job chats
-        conv = Conversation.objects.filter(
-            **pair, load__isnull=True, capacity_posting__isnull=True, board_post_id=board_post_id,
-        ).order_by('created_at').first()
-        return conv or Conversation.objects.create(**pair, board_post_id=board_post_id)
+            return {'capacity_posting_id': data['capacity_id']}
+        if data.get('board_post_id'):
+            return {'board_post_id': data['board_post_id']}
+        return {}
 
     def _broadcast(self, conv, message, request, client_id):
         channel_layer = get_channel_layer()
@@ -236,6 +234,7 @@ class SendMessageView(APIView):
             'sent_at': message.sent_at.isoformat(),
             'status': 'sent',
             'client_id': client_id,
+            **message_job_fields(message),
         }
         try:
             async_to_sync(channel_layer.group_send)(

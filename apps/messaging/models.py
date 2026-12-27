@@ -11,10 +11,10 @@ def _community_attachment_upload_path(instance, filename):
     return f'messaging/community/{filename}'
 
 
-# one conversation per (job/board_post/capacity, participant pair) — enforced via unique constraint
+# one conversation per pair of users, whatever jobs they discuss — each message carries its own job
 class Conversation(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    # participants — always exactly two users
+    # participants — always exactly two users, stored in id order (participant_a.id < participant_b.id)
     participant_a = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -25,40 +25,15 @@ class Conversation(models.Model):
         on_delete=models.CASCADE,
         related_name='conversations_as_b',
     )
-    # optional FK to the load that spawned this conversation
-    load = models.ForeignKey(
-        'marketplace.Load',
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='conversations',
-    )
-    # optional FK to a capacity posting that spawned this conversation
-    capacity_posting = models.ForeignKey(
-        'marketplace.CapacityPosting',
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name='conversations',
-    )
-    # optional FK to a board post (board app not yet built — nullable string fallback)
-    board_post_id = models.UUIDField(null=True, blank=True)
     last_message_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ['-last_message_at']
-        # one conversation per participant pair per job context
         constraints = [
             models.UniqueConstraint(
-                fields=['participant_a', 'participant_b', 'load'],
-                condition=models.Q(load__isnull=False),
-                name='unique_conversation_per_load',
-            ),
-            models.UniqueConstraint(
-                fields=['participant_a', 'participant_b', 'capacity_posting'],
-                condition=models.Q(capacity_posting__isnull=False),
-                name='unique_conversation_per_capacity',
+                fields=['participant_a', 'participant_b'],
+                name='unique_conversation_per_pair',
             ),
         ]
 
@@ -69,7 +44,7 @@ class Conversation(models.Model):
         return self.participant_b if self.participant_a == user else self.participant_a
 
 
-# a single message inside a direct conversation
+# a single message inside a direct conversation, tagged with the job (or posting) it is about
 class Message(models.Model):
     class Status(models.TextChoices):
         SENT = 'sent', 'Sent'
@@ -82,6 +57,24 @@ class Message(models.Model):
         on_delete=models.CASCADE,
         related_name='sent_messages',
     )
+    # the job this message is about — null for a general message
+    load = models.ForeignKey(
+        'marketplace.Load',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='messages',
+    )
+    # set instead of load when the message is about a truck posting
+    capacity_posting = models.ForeignKey(
+        'marketplace.CapacityPosting',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='messages',
+    )
+    # board post the message is about (board app not yet built — plain id)
+    board_post_id = models.UUIDField(null=True, blank=True)
     body = models.TextField(blank=True)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.SENT)
     sent_at = models.DateTimeField(auto_now_add=True)

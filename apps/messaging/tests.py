@@ -50,23 +50,46 @@ class MessagingTestCase(TestCase):
 
 
 class SendMessageTests(MessagingTestCase):
-    def test_general_chat_is_separate_from_load_chats(self):
+    # one conversation per pair of users — each message carries the job it is about
+    def test_all_jobs_with_the_same_user_share_one_conversation(self):
         to = self.carrier.company_id
-        job_chats = {
-            self.send(recipient_id=to, load_id=self.make_load().id, body='x').data['data']['conversation_id']
-            for _ in range(2)
-        }
-        first = self.send(recipient_id=to, body='general')
-        again = self.send(self.carrier_api, recipient_id=self.shipper.company_id, body='general reply')
-        self.assertEqual((first.status_code, again.status_code), (201, 201))
-        self.assertEqual(first.data['data']['conversation_id'], again.data['data']['conversation_id'])
-        self.assertNotIn(first.data['data']['conversation_id'], job_chats)
-        self.assertEqual(Conversation.objects.count(), 3)
+        first_load, second_load = self.make_load(), self.make_load()
+        sent = [
+            self.send(recipient_id=to, load_id=first_load.id, body='about job 1'),
+            self.send(recipient_id=to, load_id=second_load.id, body='about job 2'),
+            self.send(self.carrier_api, recipient_id=self.shipper.company_id, body='general'),
+        ]
+        self.assertEqual([r.status_code for r in sent], [201, 201, 201])
+        self.assertEqual(len({r.data['data']['conversation_id'] for r in sent}), 1)
+        self.assertEqual(Conversation.objects.count(), 1)
+        self.assertEqual(
+            [r.data['data']['message']['job_id'] for r in sent],
+            [first_load.job_id, second_load.job_id, None],
+        )
 
-    def test_duplicate_general_chats_do_not_break_sending(self):
-        self.make_conversation()
-        self.make_conversation()
-        self.assertEqual(self.send(recipient_id=self.carrier.company_id, body='x').status_code, 201)
+    def test_reply_in_thread_can_tag_any_job(self):
+        conv = self.make_conversation()
+        load = self.make_load()
+        res = self.send(conversation_id=conv.id, load_id=load.id, body='re this job')
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(Message.objects.get().load, load)
+
+    def test_thread_shows_job_tags_and_lists_its_jobs(self):
+        to = self.carrier.company_id
+        older, newer = self.make_load(), self.make_load()
+        conv_id = self.send(recipient_id=to, load_id=older.id, body='a').data['data']['conversation_id']
+        self.send(recipient_id=to, body='b')
+        self.send(recipient_id=to, load_id=newer.id, body='c')
+
+        data = self.carrier_api.get(f'/api/messages/{conv_id}/').data['data']
+        self.assertEqual([m['job_id'] for m in data['messages']], [older.job_id, None, newer.job_id])
+        self.assertEqual([j['job_id'] for j in data['conversation']['jobs']], [newer.job_id, older.job_id])
+
+        inbox = self.carrier_api.get('/api/messages/').data['data']['conversations']
+        self.assertEqual([j['job_id'] for j in inbox[0]['jobs']], [newer.job_id, older.job_id])
+        # searching by either job id finds the one shared conversation
+        found = self.carrier_api.get('/api/messages/', {'q': older.job_id}).data['data']['conversations']
+        self.assertEqual([c['id'] for c in found], [conv_id])
 
     def test_invalid_targets_get_a_clear_error(self):
         to = self.carrier.company_id
