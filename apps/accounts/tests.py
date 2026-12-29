@@ -214,7 +214,7 @@ class CompanyAdminListTests(TestCase):
             'form-0-id': str(self.company.pk),
             'form-0-tier': 'full_marketplace',
             'form-0-verification_status': 'verified',
-            'form-0-payment_completed': 'False',
+            'form-0-payment_status': 'awaiting',
             '_save': 'Save',
         })
         self.assertEqual(res.status_code, 302)
@@ -224,7 +224,7 @@ class CompanyAdminListTests(TestCase):
         self.assertIsNotNone(self.company.reviewed_at)
         self.assertEqual(len(mail.outbox), 1)
         # verifying a paid plan records the payment too
-        self.assertTrue(self.company.payment_completed)
+        self.assertEqual(self.company.payment_status, 'completed')
         self.assertIsNotNone(self.company.payment_completed_at)
 
     def make_free_company(self):
@@ -238,10 +238,10 @@ class CompanyAdminListTests(TestCase):
         self.make_free_company()
         html = self.client.get('/admin/accounts/company/').content.decode()
         self.assertNotIn('column-reviewed_at', html)
-        self.assertIn('name="form-0-payment_completed"', html)
-        self.assertIn('name="form-1-payment_completed"', html)
-        self.assertIn('✓ Payment completed', html)
-        self.assertIn('Awaiting payment', html)
+        self.assertIn('name="form-0-payment_status"', html)
+        self.assertIn('name="form-1-payment_status"', html)
+        for label in ('⏳ Awaiting payment', '✅ Payment completed', '🔁 Recurring payment'):
+            self.assertIn(label, html)
         self.assertIn('Not required', html)  # Free row is locked
 
     def test_payment_dropdown_saves_and_dates_the_payment(self):
@@ -250,12 +250,12 @@ class CompanyAdminListTests(TestCase):
             'form-0-id': str(self.company.pk),
             'form-0-tier': 'bulletin_plus',
             'form-0-verification_status': 'pending',
-            'form-0-payment_completed': 'True',
+            'form-0-payment_status': 'completed',
             '_save': 'Save',
         })
         self.assertEqual(res.status_code, 302)
         self.company.refresh_from_db()
-        self.assertTrue(self.company.payment_completed)
+        self.assertEqual(self.company.payment_status, 'completed')
         self.assertIsNotNone(self.company.payment_completed_at)
         self.assertEqual(self.company.verification_status, 'pending')
 
@@ -264,12 +264,34 @@ class CompanyAdminListTests(TestCase):
             'form-0-id': str(self.company.pk),
             'form-0-tier': 'bulletin_plus',
             'form-0-verification_status': 'pending',
-            'form-0-payment_completed': 'False',
+            'form-0-payment_status': 'awaiting',
             '_save': 'Save',
         })
         self.company.refresh_from_db()
-        self.assertFalse(self.company.payment_completed)
+        self.assertEqual(self.company.payment_status, 'awaiting')
         self.assertIsNone(self.company.payment_completed_at)
+
+    def test_recurring_payment_counts_as_paid_and_keeps_its_date(self):
+        def save(payment, verification='pending'):
+            return self.client.post('/admin/accounts/company/', {
+                'form-TOTAL_FORMS': '1', 'form-INITIAL_FORMS': '1',
+                'form-0-id': str(self.company.pk),
+                'form-0-tier': 'full_marketplace',
+                'form-0-verification_status': verification,
+                'form-0-payment_status': payment,
+                '_save': 'Save',
+            })
+        self.assertEqual(save('completed').status_code, 302)
+        self.company.refresh_from_db()
+        first_paid = self.company.payment_completed_at
+        # switching to a recurring plan keeps the original payment date
+        save('recurring')
+        self.company.refresh_from_db()
+        self.assertEqual((self.company.payment_status, self.company.payment_completed_at), ('recurring', first_paid))
+        # verifying keeps recurring rather than overwriting it with completed
+        save('recurring', 'verified')
+        self.company.refresh_from_db()
+        self.assertEqual(self.company.payment_status, 'recurring')
 
     def test_mark_payment_completed_action_skips_free_plans(self):
         free = self.make_free_company()
@@ -280,9 +302,9 @@ class CompanyAdminListTests(TestCase):
         self.assertEqual(res.status_code, 302)
         self.company.refresh_from_db()
         free.refresh_from_db()
-        self.assertTrue(self.company.payment_completed)
+        self.assertEqual(self.company.payment_status, 'completed')
         self.assertIsNotNone(self.company.payment_completed_at)
-        self.assertFalse(free.payment_completed)
+        self.assertEqual(free.payment_status, 'awaiting')
 
 
 # Paid plans only unlock once an admin verifies the account (after payment); until then it's Free access.

@@ -26,6 +26,12 @@ class Company(models.Model):
         NEEDS_INFO = 'needs_info', 'Needs Info'
         UNVERIFIED = 'unverified', 'Unverified'
 
+    class PaymentStatus(models.TextChoices):
+        AWAITING = 'awaiting', 'Awaiting payment'
+        COMPLETED = 'completed', 'Payment completed'
+        # paying on a schedule, e.g. a monthly plan
+        RECURRING = 'recurring', 'Recurring payment'
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
     email = models.EmailField(unique=True)
@@ -48,7 +54,13 @@ class Company(models.Model):
     submitted_at = models.DateTimeField(null=True, blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     # Paid plans are paid off-platform; an admin records it here once the payment clears
-    payment_completed = models.BooleanField(default=False, verbose_name='Payment')
+    payment_status = models.CharField(
+        max_length=15,
+        choices=PaymentStatus.choices,
+        default=PaymentStatus.AWAITING,
+        verbose_name='Payment',
+    )
+    # when the company first paid — kept while the payment stays completed or recurring
     payment_completed_at = models.DateTimeField(null=True, blank=True)
     has_seen_onboarding = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -21,21 +21,35 @@ html.dark select option:checked {
   color: #ffffff;
 }
 
-/* Company Payment dropdown: green once paid, orange while a paid plan awaits payment */
-select[name$="payment_completed"]:has(option[value="True"]:checked) {
+/* Company Payment dropdown: wide enough for the icon labels; green when completed,
+   blue when recurring, orange while a paid plan awaits payment */
+select[name$="payment_status"] {
+  min-width: 13.5rem;
+}
+
+select[name$="payment_status"]:has(option[value="completed"]:checked) {
   color: #15803d;
   font-weight: 600;
 }
 
-html.dark select[name$="payment_completed"]:has(option[value="True"]:checked) {
+html.dark select[name$="payment_status"]:has(option[value="completed"]:checked) {
   color: #4ade80;
 }
 
-select[name$="payment_completed"]:not(:disabled):has(option[value="False"]:checked) {
+select[name$="payment_status"]:has(option[value="recurring"]:checked) {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+html.dark select[name$="payment_status"]:has(option[value="recurring"]:checked) {
+  color: #60a5fa;
+}
+
+select[name$="payment_status"]:not(:disabled):has(option[value="awaiting"]:checked) {
   color: #c2410c;
 }
 
-html.dark select[name$="payment_completed"]:not(:disabled):has(option[value="False"]:checked) {
+html.dark select[name$="payment_status"]:not(:disabled):has(option[value="awaiting"]:checked) {
   color: #fb923c;
 }
 

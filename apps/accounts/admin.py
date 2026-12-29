@@ -4,7 +4,6 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils import timezone
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
-from unfold.widgets import UnfoldAdminSelectWidget
 
 from .models import Company, ComplianceDocument, DotMcInfo, OtpCode, User
 from .notifications import (
@@ -45,23 +44,30 @@ def _send_verification_email(company, action_label):
 
 
 PAID_TIERS = (Company.Tier.BULLETIN_PLUS, Company.Tier.FULL_MARKETPLACE)
-PAYMENT_CHOICES = ((False, 'Awaiting payment'), (True, '✓ Payment completed'))
+Payment = Company.PaymentStatus
+# admin labels carry an icon; each option also gets its own color in admin-overrides.css
+PAYMENT_CHOICES = (
+    (Payment.AWAITING, '⏳ Awaiting payment'),
+    (Payment.COMPLETED, '✅ Payment completed'),
+    (Payment.RECURRING, '🔁 Recurring payment'),
+)
+PAID_STATUSES = (Payment.COMPLETED, Payment.RECURRING)
 
 
 # Free plans have nothing to pay, so their row shows a locked "Not required" instead of the choices
 class CompanyChangeListForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        field = self.fields.get('payment_completed')
-        if field and self.instance.pk and self.instance.tier not in PAID_TIERS and not self.instance.payment_completed:
-            field.choices = ((False, 'Not required'),)
+        field = self.fields.get('payment_status')
+        if field and self.instance.pk and self.instance.tier not in PAID_TIERS and self.instance.payment_status == Payment.AWAITING:
+            field.choices = ((Payment.AWAITING, 'Not required'),)
             field.disabled = True
 
 
 # Records payment on paid-plan companies that don't have it yet — Free plans never pay
 def _mark_paid(queryset):
-    return queryset.filter(tier__in=PAID_TIERS, payment_completed=False).update(
-        payment_completed=True,
+    return queryset.filter(tier__in=PAID_TIERS, payment_status=Payment.AWAITING).update(
+        payment_status=Payment.COMPLETED,
         payment_completed_at=timezone.now(),
     )
 
@@ -127,12 +133,12 @@ def reject_company(modeladmin, request, queryset):
 
 @admin.register(Company)
 class CompanyAdmin(UnfoldModelAdmin):
-    list_display = ('name', 'email', 'role', 'tier', 'verification_status', 'payment_completed', 'submitted_at')
+    list_display = ('name', 'email', 'role', 'tier', 'verification_status', 'payment_status', 'submitted_at')
     # Name and email both open the company's detail page
     list_display_links = ('name', 'email')
     # Tier, verification and payment change straight from the list (dropdowns + Save button)
-    list_editable = ('tier', 'verification_status', 'payment_completed')
-    list_filter = ('role', 'tier', 'verification_status', 'payment_completed')
+    list_editable = ('tier', 'verification_status', 'payment_status')
+    list_filter = ('role', 'tier', 'verification_status', 'payment_status')
     search_fields = ('name', 'email')
     readonly_fields = ('id', 'created_at', 'updated_at', 'submitted_at', 'reviewed_at', 'payment_completed_at')
     inlines = [DotMcInfoInline, ComplianceDocumentInline]
@@ -153,7 +159,7 @@ class CompanyAdmin(UnfoldModelAdmin):
             ),
         }),
         ('Payment', {
-            'fields': ('payment_completed', 'payment_completed_at'),
+            'fields': ('payment_status', 'payment_completed_at'),
         }),
         ('Timestamps', {
             'fields': ('created_at', 'updated_at'),
@@ -161,16 +167,12 @@ class CompanyAdmin(UnfoldModelAdmin):
         }),
     )
 
-    # Payment is a dropdown (list and detail page) instead of a switch; turns green once paid via admin-overrides.css
+    # Payment dropdown (list and detail page) shows the icon labels; colors come from admin-overrides.css
     def formfield_for_dbfield(self, db_field, request, **kwargs):
-        if db_field.name == 'payment_completed':
-            return forms.TypedChoiceField(
-                label=db_field.verbose_name,
-                choices=PAYMENT_CHOICES,
-                coerce=lambda value: value in (True, 'True'),
-                widget=UnfoldAdminSelectWidget(),
-            )
-        return super().formfield_for_dbfield(db_field, request, **kwargs)
+        field = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if db_field.name == 'payment_status':
+            field.choices = PAYMENT_CHOICES
+        return field
 
     def get_changelist_form(self, request, **kwargs):
         kwargs.setdefault('form', CompanyChangeListForm)
@@ -188,11 +190,12 @@ class CompanyAdmin(UnfoldModelAdmin):
         ):
             obj.reviewed_at = timezone.now()
         # Paid plans are only verified after payment, so verifying one records the payment too
-        if status_changed and obj.verification_status == Company.VerificationStatus.VERIFIED and obj.tier in PAID_TIERS:
-            obj.payment_completed = True
-        if obj.payment_completed and not obj.payment_completed_at:
+        if (status_changed and obj.verification_status == Company.VerificationStatus.VERIFIED
+                and obj.tier in PAID_TIERS and obj.payment_status == Payment.AWAITING):
+            obj.payment_status = Payment.COMPLETED
+        if obj.payment_status in PAID_STATUSES and not obj.payment_completed_at:
             obj.payment_completed_at = timezone.now()
-        elif not obj.payment_completed:
+        elif obj.payment_status not in PAID_STATUSES:
             obj.payment_completed_at = None
         super().save_model(request, obj, form, change)
 
